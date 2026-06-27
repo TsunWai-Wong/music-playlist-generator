@@ -1,8 +1,10 @@
 import os
-
+from dotenv import load_dotenv
 import psycopg
 from psycopg import Connection
 from psycopg.rows import dict_row
+
+load_dotenv()
 
 
 class Database:

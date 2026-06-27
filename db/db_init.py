@@ -1,0 +1,102 @@
+"""Create the ``raw`` schema tables from ``scripts/create_tables.sql``.
+
+Each function issues a single ``CREATE TABLE IF NOT EXISTS`` against a fresh
+:class:`Database` connection, which commits on a clean exit. The ``raw`` schema
+is ensured first so the tables have somewhere to live. Run :func:`init_db` to
+create all three in dependency order (``chinese_chart_item`` references both
+``songs`` and ``chinese_chart_issue``).
+"""
+
+from db.database import Database
+
+
+def create_schema() -> None:
+    """Ensure the ``raw`` schema exists before any table is created."""
+    with Database() as conn:
+        with conn.cursor() as cur:
+            cur.execute("CREATE SCHEMA IF NOT EXISTS raw")
+
+
+def create_songs_table() -> None:
+    """Create ``raw.songs`` (one row per scraped song article)."""
+    with Database() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS raw.songs (
+                    id                SERIAL PRIMARY KEY,
+                    song_name         VARCHAR,
+                    publish_time      TIMESTAMPTZ,
+                    singer            VARCHAR[],
+                    composer          VARCHAR[],
+                    arranger          VARCHAR[],
+                    lyricist          VARCHAR[],
+                    producer          VARCHAR[],
+                    description_text  TEXT,
+                    lyric             TEXT,
+                    image_url         VARCHAR,
+                    youtube_id        VARCHAR,
+                    article_id_903    INTEGER UNIQUE,
+                    song_id_903       INTEGER UNIQUE,
+                    ingested_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    batch_id          INTEGER
+                )
+                """
+            )
+
+
+def create_chinese_chart_issue_table() -> None:
+    """Create ``raw.chinese_chart_issue`` (one row per chart issue / week)."""
+    with Database() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS raw.chinese_chart_issue (
+                    id                    SERIAL PRIMARY KEY,
+                    article_id            INTEGER UNIQUE,
+                    weekly_id             INTEGER UNIQUE,
+                    title                 TEXT NOT NULL,
+                    publish_time          TIMESTAMPTZ,
+                    last_update_datetime  TIMESTAMPTZ,
+                    ingested_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    batch_id              INTEGER
+                )
+                """
+            )
+
+
+def create_chinese_chart_item_table() -> None:
+    """Create ``raw.chinese_chart_item`` (one row per song in an issue).
+
+    References ``raw.chinese_chart_issue`` and ``raw.songs``, so create those
+    first (see :func:`init_db`).
+    """
+    with Database() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS raw.chinese_chart_item (
+                    id                SERIAL PRIMARY KEY,
+                    issue_id          INTEGER NOT NULL REFERENCES raw.chinese_chart_issue(id),
+                    rank              INTEGER NOT NULL,
+                    last_week_rank    INTEGER,
+                    song_id           INTEGER REFERENCES raw.songs(id),
+                    song_name         VARCHAR,
+                    audio_url         TEXT,
+                    ingested_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    batch_id          INTEGER
+                )
+                """
+            )
+
+
+def init_db() -> None:
+    """Create the schema and all three ``raw`` tables in dependency order."""
+    create_schema()
+    create_songs_table()
+    create_chinese_chart_issue_table()
+    create_chinese_chart_item_table()
+
+
+if __name__ == "__main__":
+    init_db()
