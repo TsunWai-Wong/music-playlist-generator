@@ -1,10 +1,11 @@
-"""Create the ``raw`` schema tables from ``scripts/create_tables.sql``.
+"""Create the ``raw`` and ``curated`` schema tables.
 
 Each function issues a single ``CREATE TABLE IF NOT EXISTS`` against a fresh
-:class:`Database` connection, which commits on a clean exit. The ``raw`` schema
-is ensured first so the tables have somewhere to live. Run :func:`init_db` to
-create them all in dependency order (``chinese_chart_item`` references
-``chinese_chart_issue``).
+:class:`Database` connection, which commits on a clean exit. The schemas are
+ensured first so the tables have somewhere to live. Run :func:`init_db` to
+create them all in dependency order (e.g. ``chinese_chart_item`` references
+``chinese_chart_issue``; ``curated.creation`` references ``curated.songs`` and
+``curated.artists``).
 """
 
 from db.database import Database
@@ -109,13 +110,139 @@ def create_etl_runs_table() -> None:
             )
 
 
+def create_curated_schema() -> None:
+    """Ensure the ``curated`` schema exists before any curated table is created."""
+    with Database() as conn:
+        with conn.cursor() as cur:
+            cur.execute("CREATE SCHEMA IF NOT EXISTS curated")
+
+
+def create_curated_songs_table() -> None:
+    """Create ``curated.songs`` (one cleaned row per song; artists normalised out)."""
+    with Database() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS curated.songs (
+                    id                SERIAL PRIMARY KEY,
+                    song_name         VARCHAR,
+                    publish_time      TIMESTAMPTZ,
+                    description_text  TEXT,
+                    lyric             TEXT,
+                    image_url         VARCHAR,
+                    youtube_id        VARCHAR,
+                    article_id_903    INTEGER UNIQUE,
+                    song_id_903       INTEGER UNIQUE,
+                    ingested_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    batch_id          INTEGER
+                )
+                """
+            )
+
+
+def create_curated_artists_table() -> None:
+    """Create ``curated.artists`` (one row per distinct artist name).
+
+    ``name`` is unique so the song/artist arrays collapse onto shared rows.
+    """
+    with Database() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS curated.artists (
+                    id    SERIAL PRIMARY KEY,
+                    name  VARCHAR NOT NULL UNIQUE
+                )
+                """
+            )
+
+
+def create_curated_creation_table() -> None:
+    """Create ``curated.creation`` (song <-> artist bridge with role and order).
+
+    Each row links a song to an artist in a given ``work_type`` (singer,
+    producer, ...) at position ``work_index`` within that role. References
+    ``curated.songs`` and ``curated.artists``, so create those first.
+    """
+    with Database() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS curated.creation (
+                    id                SERIAL PRIMARY KEY,
+                    song_id           INTEGER NOT NULL REFERENCES curated.songs(id),
+                    artist_id         INTEGER NOT NULL REFERENCES curated.artists(id),
+                    work_type         VARCHAR,  -- e.g. singer, producer...
+                    work_group_index  INTEGER,
+                    UNIQUE (song_id, artist_id, work_type)
+                )
+                """
+            )
+
+
+def create_curated_chinese_chart_issue_table() -> None:
+    """Create ``curated.chinese_chart_issue`` (one row per chart issue / week).
+
+    ``year`` and ``week`` are split out of the raw issue (from its title /
+    publish date) rather than the opaque ``weekly_id``.
+    """
+    with Database() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS curated.chinese_chart_issue (
+                    id                    SERIAL PRIMARY KEY,
+                    article_id            INTEGER UNIQUE,
+                    year                  INTEGER,
+                    week                  INTEGER,
+                    title                 TEXT NOT NULL,
+                    publish_time          TIMESTAMPTZ,
+                    last_update_datetime  TIMESTAMPTZ,
+                    ingested_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    batch_id              INTEGER
+                )
+                """
+            )
+
+
+def create_curated_chinese_chart_item_table() -> None:
+    """Create ``curated.chinese_chart_item`` (one row per song in an issue).
+
+    References ``curated.chinese_chart_issue``, so create that first.
+    """
+    with Database() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS curated.chinese_chart_item (
+                    id                SERIAL PRIMARY KEY,
+                    issue_id          INTEGER NOT NULL REFERENCES curated.chinese_chart_issue(id),
+                    rank              INTEGER NOT NULL,
+                    last_week_rank    INTEGER,
+                    song_id_903       INTEGER,
+                    song_name         VARCHAR,
+                    audio_url         TEXT,
+                    ingested_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    batch_id          INTEGER
+                )
+                """
+            )
+
+
 def init_db() -> None:
-    """Create the schema and all tables in dependency order."""
+    """Create the schemas and all tables in dependency order."""
     create_schema()
     create_etl_runs_table()
     create_songs_table()
     create_chinese_chart_issue_table()
     create_chinese_chart_item_table()
+
+    create_curated_schema()
+    create_curated_songs_table()
+    create_curated_artists_table()
+    create_curated_creation_table()
+    create_curated_chinese_chart_issue_table()
+    create_curated_chinese_chart_item_table()
 
 
 if __name__ == "__main__":
