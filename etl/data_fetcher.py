@@ -24,7 +24,7 @@ POLITE_DELAY_RANGE = (1.0, 3.0)
 
 class ArticleType(Enum):
     SONG = 2
-    CANTO_CHART = 3
+    CHINESE_CHART = 3
 
 
 class SongScraper:
@@ -44,24 +44,53 @@ class SongScraper:
     def scrape(self) -> int:
         """Scrape every article from ``start_index`` to ``end_index`` inclusive.
 
-        For each id it fetches the detail payload, and when that payload holds an
-        article whose type is understood (only songs for now) it parses it and
-        inserts the row into ``raw.songs``. Ids with no article, or of an
-        unsupported type, are skipped. Returns the number of songs inserted.
+        Opens an ``etl_runs`` batch, then for each id fetches the detail payload
+        and hands it to :meth:`_get_info`, which parses and stores understood
+        article types (songs into ``raw.songs``; charts into
+        ``raw.chinese_chart_issue`` / ``raw.chinese_chart_item``) stamped with
+        the batch id. Ids with no article, or of an unsupported type, are
+        skipped. The batch is marked completed on success or failed if a scrape
+        raises. Returns the number of articles inserted.
         """
+        batch_id = self._start_batch()
         inserted = 0
-        for article_id in range(self.start_index, self.end_index + 1):
-            data = self._call_api(article_id)
-            if not data.get("response"):
-                continue  # no article at this id
+        try:
+            for article_id in range(self.start_index, self.end_index + 1):
+                data = self._call_api(article_id)
+                if not data.get("response"):
+                    continue  # no article at this id
 
-            info = self._get_info(data)
-            if info is None:
-                continue  # unsupported article type (for now)
-
-            self._insert_song_db(info)
-            inserted += 1
+                if self._get_info(data, batch_id):
+                    inserted += 1
+        except Exception:
+            self._finish_batch(batch_id, "failed")
+            raise
+        self._finish_batch(batch_id, "completed")
         return inserted
+
+    def _start_batch(self) -> int:
+        """Open a new ``etl_runs`` row and return its generated ``batch_id``.
+
+        The integer id is stamped on every row inserted during this run so a
+        batch can be traced back to (and rolled forward from) its run record.
+        """
+        with self.db_connection as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO etl_runs (status) VALUES ('running') "
+                    "RETURNING batch_id"
+                )
+                return cur.fetchone()["batch_id"]
+
+    def _finish_batch(self, batch_id: int, status: str) -> None:
+        """Mark an ``etl_runs`` batch finished with the given ``status``."""
+        with self.db_connection as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE etl_runs SET status = %s, finished_at = now() "
+                    "WHERE batch_id = %s",
+                    (status, batch_id),
+                )
 
     def _get_existing_index(self) -> int:
         """Return the next article index to scrape based on what's already stored.
@@ -140,19 +169,24 @@ class SongScraper:
         # The loop always returns or raises; this satisfies static analysis.
         raise RuntimeError(f"Failed to fetch article {article_id}")
 
-    def _get_info(self, data: dict) -> dict | None:
-        """Dispatch an article-detail payload to the parser for its type.
+    def _get_info(self, data: dict, batch_id: int) -> bool:
+        """Route an article-detail payload to the parser and inserter for its type.
 
         ``data`` is the full ``{"response": ...}`` JSON from the article-detail
-        API. Only song articles (:attr:`ArticleType.SONG`) are handled for now,
-        returning the parsed ``raw.songs`` row; other article types are left for
-        later and currently return ``None``.
+        API. Song articles (:attr:`ArticleType.SONG`) are parsed and written to
+        ``raw.songs``; chart articles (:attr:`ArticleType.CHINESE_CHART`) to
+        ``raw.chinese_chart_issue`` / ``raw.chinese_chart_item``. Every row is
+        stamped with ``batch_id``. Returns ``True`` when something was inserted
+        and ``False`` for unsupported article types.
         """
         article_type = data["response"]["article_type"]
         if article_type == ArticleType.SONG.value:
-            return self._parse_song_info(data)
-        # TODO: handle other article types (e.g. ArticleType.CANTO_CHART).
-        return None
+            self._insert_song_db(self._parse_song_info(data), batch_id)
+            return True
+        if article_type == ArticleType.CHINESE_CHART.value:
+            self._insert_chart_db(self._parse_chart_info(data), batch_id)
+            return True
+        return False
 
     def _parse_song_info(self, payload: dict) -> dict:
         """Flatten an article-detail API payload into a ``raw.songs`` row.
@@ -202,6 +236,57 @@ class SongScraper:
             "song_id_903": article["song_id"],
         }
 
+    def _parse_chart_info(self, payload: dict) -> dict:
+        """Flatten a chart article-detail payload into issue + item rows.
+
+        ``payload`` is the full JSON body returned by
+        ``https://www.my903.com/api/article/<id>`` for a chart article
+        (``article_type`` == :attr:`ArticleType.CHINESE_CHART`). Returns a dict
+        with two keys matching the chart tables:
+
+        - ``"issue"``: a single ``raw.chinese_chart_issue`` row.
+        - ``"items"``: a list of ``raw.chinese_chart_item`` rows, one per
+          ranked song, sorted by ``rank``. Each item keeps ``song_id_903`` (the
+          my903 song id) rather than a local ``raw.songs`` id; the inserter
+          resolves the foreign key.
+        """
+        article = payload["response"]
+
+        issue = {
+            "article_id": article["article_id"],
+            # weekly_id is the raw my903 id, transformed to year/week later.
+            "weekly_id": article.get("song_chart_week_id"),
+            "title": article["title"],
+            # publish_time is the article's schedule_ts.
+            "publish_time": self._parse_hkt(article.get("schedule_ts")),
+            "last_update_datetime": self._parse_hkt(
+                article.get("last_update_datetime")
+            ),
+        }
+
+        # song_chart is a dict keyed by rank ("1".."20"); values hold the song.
+        song_chart = article.get("song_chart") or {}
+        items = [
+            {
+                "rank": entry["ranking"],
+                "last_week_rank": entry.get("last_week_ranking"),
+                "song_id_903": entry.get("song_id"),
+                "song_name": entry.get("name"),
+                "audio_url": entry.get("audio_url"),
+            }
+            for entry in song_chart.values()
+        ]
+        items.sort(key=lambda item: item["rank"])
+
+        return {"issue": issue, "items": items}
+
+    @staticmethod
+    def _parse_hkt(value: str | None) -> datetime | None:
+        """Parse a my903 ``YYYY-MM-DD HH:MM:SS`` timestamp as Hong Kong time."""
+        if not value:
+            return None
+        return datetime.fromisoformat(value).replace(tzinfo=HKT)
+
     @staticmethod
     def _html_to_text(html: str) -> str:
         """Convert the API's HTML rich text into plain text.
@@ -218,13 +303,15 @@ class SongScraper:
         text = "\n".join(line.strip() for line in text.split("\n"))
         return re.sub(r"\n{3,}", "\n\n", text).strip()
 
-    def _insert_song_db(self, song: dict) -> int:
-        """Insert a parsed song row (from :meth:`_get_info`) into ``raw.songs``.
+    def _insert_song_db(self, song: dict, batch_id: int) -> int:
+        """Insert a parsed song row (from :meth:`_parse_song_info`) into ``raw.songs``.
 
-        ``song``'s keys must match ``raw.songs`` column names. Returns the
-        ``id`` of the newly inserted row. The surrounding ``Database`` context
-        manager commits on success and rolls back if the insert raises.
+        ``song``'s keys must match ``raw.songs`` column names; ``batch_id`` is
+        added to tag the row with its scrape run. Returns the ``id`` of the
+        newly inserted row. The surrounding ``Database`` context manager commits
+        on success and rolls back if the insert raises.
         """
+        song = {**song, "batch_id": batch_id}
         columns = list(song)
         column_list = ", ".join(columns)
         placeholders = ", ".join(f"%({column})s" for column in columns)
@@ -237,3 +324,78 @@ class SongScraper:
             with conn.cursor() as cur:
                 cur.execute(query, song)
                 return cur.fetchone()["id"]
+
+    def _insert_chart_db(self, info: dict, batch_id: int) -> int:
+        """Insert a parsed chart (from :meth:`_parse_chart_info`) into the chart tables.
+
+        Writes one ``raw.chinese_chart_issue`` header row and one
+        ``raw.chinese_chart_item`` row per ranked song, all stamped with
+        ``batch_id``. The whole chart is written in a single transaction.
+
+        Re-scraping the same article is idempotent: the issue is upserted on its
+        unique ``article_id`` and its existing items are replaced. Each item's
+        ``song_id`` foreign key is resolved from ``song_id_903`` against
+        ``raw.songs`` and left ``NULL`` when that song hasn't been scraped yet
+        (``song_name`` still records which song it was). Returns the issue id.
+        """
+        issue = info["issue"]
+
+        with self.db_connection as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO raw.chinese_chart_issue
+                        (article_id, weekly_id, title, publish_time,
+                         last_update_datetime, batch_id)
+                    VALUES
+                        (%(article_id)s, %(weekly_id)s, %(title)s,
+                         %(publish_time)s, %(last_update_datetime)s,
+                         %(batch_id)s)
+                    ON CONFLICT (article_id) DO UPDATE SET
+                        weekly_id = EXCLUDED.weekly_id,
+                        title = EXCLUDED.title,
+                        publish_time = EXCLUDED.publish_time,
+                        last_update_datetime = EXCLUDED.last_update_datetime,
+                        batch_id = EXCLUDED.batch_id
+                    RETURNING id
+                    """,
+                    {**issue, "batch_id": batch_id},
+                )
+                issue_id = cur.fetchone()["id"]
+
+                # Replace any items from a previous scrape of this issue so a
+                # re-run doesn't accumulate duplicate rows.
+                cur.execute(
+                    "DELETE FROM raw.chinese_chart_item WHERE issue_id = %s",
+                    (issue_id,),
+                )
+
+                for item in info["items"]:
+                    # Resolve the local songs.id from the my903 song id; NULL if
+                    # that song hasn't been scraped into raw.songs yet.
+                    cur.execute(
+                        "SELECT id FROM raw.songs WHERE song_id_903 = %s",
+                        (item["song_id_903"],),
+                    )
+                    row = cur.fetchone()
+                    song_id = row["id"] if row else None
+
+                    cur.execute(
+                        """
+                        INSERT INTO raw.chinese_chart_item
+                            (issue_id, rank, last_week_rank, song_id,
+                             song_name, audio_url, batch_id)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s)
+                        """,
+                        (
+                            issue_id,
+                            item["rank"],
+                            item["last_week_rank"],
+                            song_id,
+                            item["song_name"],
+                            item["audio_url"],
+                            batch_id,
+                        ),
+                    )
+
+        return issue_id
