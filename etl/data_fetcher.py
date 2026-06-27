@@ -1,7 +1,11 @@
 from enum import Enum
+from pathlib import Path
 
 from db.database import Database
-from etl import api_service_903, ingest_charts, ingest_songs
+from etl import api_service_903, ingest_charts, ingest_songs, utils
+
+# Where song article images are saved, resolved from the repo root.
+ARTICLE_IMAGES_DIR = Path(__file__).resolve().parents[1] / "assets" / "article_images"
 
 
 class ArticleType(Enum):
@@ -104,8 +108,12 @@ class DataFetcher:
         """
         article_type = data["response"]["article_type"]
         if article_type == ArticleType.SONG.value:
-            ingest_songs.insert_song_to_db(
-                self.db_connection, ingest_songs.parse_song(data), batch_id
+            song = ingest_songs.parse_song(data)
+            ingest_songs.insert_song_to_db(self.db_connection, song, batch_id)
+            utils.save_image(
+                song["image_url"],
+                ARTICLE_IMAGES_DIR,
+                f"img-article-{song['article_id_903']}",
             )
             return True
         if article_type == ArticleType.CHINESE_CHART.value:
