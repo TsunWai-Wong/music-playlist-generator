@@ -5,7 +5,7 @@ import requests
 
 ARTICLE_LIST_URL = "https://www.my903.com/api/article/list"
 ARTICLE_DETAIL_URL = "https://www.my903.com/api/article/{article_id}"
-ARTICLE_COLUMN_ID = 9  # 派台歌 (new songs) listing, 7 for cantonese chart
+PAGE_LIST_LIMIT = 50  # the article-list endpoint caps a page at 50 items
 
 # Transient HTTP statuses worth retrying (rate limit + server errors).
 RETRY_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
@@ -16,32 +16,56 @@ RETRY_BACKOFF_SECONDS = 2.0
 POLITE_DELAY_RANGE = (1.0, 3.0)
 
 
-def get_latest_article_id() -> int:
-    """Return the newest article id published in the my903 派台歌 column.
+def iter_article_pages(column_id: int, stop_at_ts: int | None = None):
+    """Yield successive pages of article-list items for ``column_id``, newest first.
 
-    Queries the article-list API for the most recent entry and returns its
-    ``item_id``, which is the ``/article/<id>`` identifier of the newest
-    published article.
+    Pages the column feed in batches of ``PAGE_LIST_LIMIT`` using the API's
+    opaque ``next_offset`` cursor. Because each request resumes from the
+    server's own cursor (keyset pagination) rather than a numeric offset,
+    consecutive pages are contiguous: no item is skipped or repeated between
+    pages. Iteration ends when the feed is exhausted (no ``next_offset`` or an
+    empty page) or the cursor stops advancing.
+
+    ``stop_at_ts`` is an optional hard lower bound: a Unix ``display_ts`` below
+    which we stop paging. Because the feed is ordered by publish time, once an
+    entire page predates it nothing newer follows. This bounds how far back a
+    first-time backfill reaches; it is not the incremental stop (the caller
+    dedupes against the database for that).
+
+    Each yielded value is the raw list of item dicts for one page.
     """
-    response = requests.get(
-        ARTICLE_LIST_URL,
-        params={
-            # !!!! Has to be changed chart data is also obtained
-            "article_column_id": ARTICLE_COLUMN_ID,
-            "limit": 1,
-            "offset": 0,
-        },
-        headers={"Referer": "https://www.my903.com/"},
-        timeout=30,
-    )
-    response.raise_for_status()
-
-    content = response.json()["response"]["content"]
-    if not content:
-        raise RuntimeError(
-            f"No articles found for column {ARTICLE_COLUMN_ID}"
+    headers = {"Referer": "https://www.my903.com/"}
+    offset = 0
+    previous_offset = None
+    while True:
+        response = requests.get(
+            ARTICLE_LIST_URL,
+            params={
+                "article_column_id": column_id,
+                "limit": PAGE_LIST_LIMIT,
+                "offset": offset,
+            },
+            headers=headers,
+            timeout=30,
         )
-    return content[0]["item_id"]
+        response.raise_for_status()
+        body = response.json().get("response", {})
+        content = body.get("content", [])
+        if not content:
+            return
+        yield content
+
+        # checks whether every item on the current page has a display_ts older than the cutoff
+        if stop_at_ts is not None and all(
+            item.get("display_ts", 0) < stop_at_ts for item in content
+        ):
+            return
+
+        next_offset = body.get("next_offset")
+        if not next_offset or next_offset == previous_offset:
+            return
+        previous_offset = next_offset
+        offset = next_offset
 
 
 def fetch_article(article_id: int) -> dict:
