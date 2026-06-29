@@ -1,0 +1,151 @@
+import re
+
+from db.database import Database
+
+# raw.songs array columns; each plain entry is credited under this work_type.
+CREDIT_COLUMNS = ("singer", "composer", "arranger", "lyricist", "producer")
+
+# An entry written as "Featuring: A, B" is a featured-artist group, not a name.
+FEATURING_PREFIX = re.compile(r"^\s*featuring\s*:\s*", re.IGNORECASE)
+
+
+def parse_credits(song: dict) -> list[dict]:
+    """Flatten a raw song's artist arrays into ``curated.creation`` credits.
+
+    ``song`` is a ``raw.songs`` row. For each role column (singer, composer,
+    ...), every entry becomes a credit dict ``{name, work_type,
+    work_group_index}`` where ``work_group_index`` counts from 1 within that
+    role. An entry written as ``"Featuring: A, B"`` is split on commas into
+    separate ``"Featuring"`` credits (prefix removed), each indexed from 1.
+    Names are kept whole — only the Featuring group is split — and blank entries
+    are dropped.
+    """
+    credits: list[dict] = []
+    for work_type in CREDIT_COLUMNS:
+        names = song.get(work_type) or []
+        plain_index = 0
+        featuring_index = 0
+        for entry in names:
+            if not entry:
+                continue
+            if FEATURING_PREFIX.match(entry):
+                # "Featuring: A, B" -> separate Featuring credits A, B.
+                for name in FEATURING_PREFIX.sub("", entry).split(","):
+                    name = name.strip()
+                    if not name:
+                        continue
+                    featuring_index += 1
+                    credits.append(
+                        {
+                            "name": name,
+                            "work_type": "Featuring",
+                            "work_group_index": featuring_index,
+                        }
+                    )
+            else:
+                name = entry.strip()
+                if not name:
+                    continue
+                plain_index += 1
+                credits.append(
+                    {
+                        "name": name,
+                        "work_type": work_type,
+                        "work_group_index": plain_index,
+                    }
+                )
+    return credits
+
+
+def transform_song(song: dict) -> dict:
+    """Build the ``curated.songs`` row and its credits from a ``raw.songs`` row.
+
+    Returns ``{"song": {...curated.songs columns...}, "credits": [...]}``; the
+    artist arrays are replaced by the normalised ``credits`` list (see
+    :func:`parse_credits`).
+    """
+    return {
+        "song": {
+            "song_name": song["song_name"],
+            "publish_time": song["publish_time"],
+            "description_text": song["description_text"],
+            "lyric": song["lyric"],
+            "image_url": song["image_url"],
+            "youtube_id": song["youtube_id"],
+            "article_id_903": song["article_id_903"],
+            "song_id_903": song["song_id_903"],
+        },
+        "credits": parse_credits(song),
+    }
+
+
+def insert_song_to_curated(db: Database, transformed: dict, batch_id: int) -> int:
+    """Insert a transformed song (from :func:`transform_song`) into curated tables.
+
+    Upserts ``curated.songs`` on its unique ``article_id_903``, then for each
+    credit upserts the artist by name into ``curated.artists`` and records the
+    link in ``curated.creation``. The whole song is written in one transaction,
+    stamped with ``batch_id``. Re-running replaces the song's existing creation
+    rows, so it is idempotent. Returns the curated song id.
+    """
+    song = transformed["song"]
+
+    with db as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO curated.songs
+                    (song_name, publish_time, description_text, lyric, image_url,
+                     youtube_id, article_id_903, song_id_903, batch_id)
+                VALUES
+                    (%(song_name)s, %(publish_time)s, %(description_text)s,
+                     %(lyric)s, %(image_url)s, %(youtube_id)s,
+                     %(article_id_903)s, %(song_id_903)s, %(batch_id)s)
+                ON CONFLICT (article_id_903) DO UPDATE SET
+                    song_name = EXCLUDED.song_name,
+                    publish_time = EXCLUDED.publish_time,
+                    description_text = EXCLUDED.description_text,
+                    lyric = EXCLUDED.lyric,
+                    image_url = EXCLUDED.image_url,
+                    youtube_id = EXCLUDED.youtube_id,
+                    song_id_903 = EXCLUDED.song_id_903,
+                    batch_id = EXCLUDED.batch_id
+                RETURNING id
+                """,
+                {**song, "batch_id": batch_id},
+            )
+            song_id = cur.fetchone()["id"]
+
+            # Replace prior credits for this song so a re-run doesn't duplicate.
+            cur.execute(
+                "DELETE FROM curated.creation WHERE song_id = %s", (song_id,)
+            )
+
+            for credit in transformed["credits"]:
+                # Reuse the artist row if we've seen this name before.
+                cur.execute(
+                    """
+                    INSERT INTO curated.artists (name) VALUES (%s)
+                    ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
+                    RETURNING id
+                    """,
+                    (credit["name"],),
+                )
+                artist_id = cur.fetchone()["id"]
+
+                cur.execute(
+                    """
+                    INSERT INTO curated.creation
+                        (song_id, artist_id, work_type, work_group_index)
+                    VALUES (%s, %s, %s, %s)
+                    ON CONFLICT (song_id, artist_id, work_type) DO NOTHING
+                    """,
+                    (
+                        song_id,
+                        artist_id,
+                        credit["work_type"],
+                        credit["work_group_index"],
+                    ),
+                )
+
+    return song_id

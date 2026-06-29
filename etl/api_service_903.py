@@ -16,7 +16,7 @@ RETRY_BACKOFF_SECONDS = 2.0
 POLITE_DELAY_RANGE = (1.0, 3.0)
 
 
-def iter_article_pages(column_id: int, stop_at_ts: int | None = None):
+def iter_article_pages(column_id: int):
     """Yield successive pages of article-list items for ``column_id``, newest first.
 
     Pages the column feed in batches of ``PAGE_LIST_LIMIT`` using the API's
@@ -26,11 +26,8 @@ def iter_article_pages(column_id: int, stop_at_ts: int | None = None):
     pages. Iteration ends when the feed is exhausted (no ``next_offset`` or an
     empty page) or the cursor stops advancing.
 
-    ``stop_at_ts`` is an optional hard lower bound: a Unix ``display_ts`` below
-    which we stop paging. Because the feed is ordered by publish time, once an
-    entire page predates it nothing newer follows. This bounds how far back a
-    first-time backfill reaches; it is not the incremental stop (the caller
-    dedupes against the database for that).
+    This is a lazy generator: each step makes one request, so the caller stops
+    fetching as soon as it stops iterating (see :meth:`DataFetcher._get_unfetched_ids`).
 
     Each yielded value is the raw list of item dicts for one page.
     """
@@ -54,12 +51,6 @@ def iter_article_pages(column_id: int, stop_at_ts: int | None = None):
         if not content:
             return
         yield content
-
-        # checks whether every item on the current page has a display_ts older than the cutoff
-        if stop_at_ts is not None and all(
-            item.get("display_ts", 0) < stop_at_ts for item in content
-        ):
-            return
 
         next_offset = body.get("next_offset")
         if not next_offset or next_offset == previous_offset:

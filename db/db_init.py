@@ -55,7 +55,7 @@ def create_chinese_chart_issue_table() -> None:
                 CREATE TABLE IF NOT EXISTS raw.chinese_chart_issue (
                     id                    SERIAL PRIMARY KEY,
                     article_id            INTEGER UNIQUE,
-                    weekly_id             INTEGER UNIQUE,
+                    chart_week_id_903     INTEGER UNIQUE,
                     title                 TEXT NOT NULL,
                     publish_time          TIMESTAMPTZ,
                     last_update_datetime  TIMESTAMPTZ,
@@ -184,7 +184,7 @@ def create_curated_chinese_chart_issue_table() -> None:
     """Create ``curated.chinese_chart_issue`` (one row per chart issue / week).
 
     ``year`` and ``week`` are split out of the raw issue (from its title /
-    publish date) rather than the opaque ``weekly_id``.
+    publish date); the opaque ``chart_week_id_903`` is kept too for lineage.
     """
     with Database() as conn:
         with conn.cursor() as cur:
@@ -193,6 +193,7 @@ def create_curated_chinese_chart_issue_table() -> None:
                 CREATE TABLE IF NOT EXISTS curated.chinese_chart_issue (
                     id                    SERIAL PRIMARY KEY,
                     article_id            INTEGER UNIQUE,
+                    chart_week_id_903     INTEGER UNIQUE,
                     year                  INTEGER,
                     week                  INTEGER,
                     title                 TEXT NOT NULL,

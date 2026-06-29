@@ -20,8 +20,8 @@ def parse_chart(payload: dict) -> dict:
 
     issue = {
         "article_id": article["article_id"],
-        # weekly_id is the raw my903 id, transformed to year/week later.
-        "weekly_id": article.get("song_chart_week_id"),
+        # chart_week_id_903 is the raw my903 id, transformed to year/week later.
+        "chart_week_id_903": article.get("song_chart_week_id"),
         "title": article["title"],
         # publish_time is the article's schedule_ts.
         "publish_time": parse_hkt_time(article.get("schedule_ts")),
@@ -66,14 +66,14 @@ def insert_chart_to_db(db: Database, info: dict, batch_id: int) -> int:
             cur.execute(
                 """
                 INSERT INTO raw.chinese_chart_issue
-                    (article_id, weekly_id, title, publish_time,
+                    (article_id, chart_week_id_903, title, publish_time,
                      last_update_datetime, batch_id)
                 VALUES
-                    (%(article_id)s, %(weekly_id)s, %(title)s,
+                    (%(article_id)s, %(chart_week_id_903)s, %(title)s,
                      %(publish_time)s, %(last_update_datetime)s,
                      %(batch_id)s)
                 ON CONFLICT (article_id) DO UPDATE SET
-                    weekly_id = EXCLUDED.weekly_id,
+                    chart_week_id_903 = EXCLUDED.chart_week_id_903,
                     title = EXCLUDED.title,
                     publish_time = EXCLUDED.publish_time,
                     last_update_datetime = EXCLUDED.last_update_datetime,
