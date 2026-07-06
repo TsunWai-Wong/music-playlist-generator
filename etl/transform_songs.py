@@ -8,6 +8,13 @@ CREDIT_COLUMNS = ("singer", "composer", "arranger", "lyricist", "producer")
 # An entry written as "Featuring: A, B" is a featured-artist group, not a name.
 FEATURING_PREFIX = re.compile(r"^\s*featuring\s*:\s*", re.IGNORECASE)
 
+# A lyricist entry written as "Rap 詞：A／B" credits rap lyricists. The colon may
+# be half-/full-width or absent, and spacing around "詞" varies.
+RAP_LYRICIST_PREFIX = re.compile(r"^\s*rap\s*詞\s*[:：]?\s*", re.IGNORECASE)
+
+# Multiple names inside one Rap 詞 entry, e.g. "Hayley Sit／L.K.簡力恆".
+RAP_NAME_SEPARATORS = re.compile(r"[／/,、]")
+
 
 def parse_credits(song: dict) -> list[dict]:
     """Flatten a raw song's artist arrays into ``curated.creation`` credits.
@@ -17,14 +24,16 @@ def parse_credits(song: dict) -> list[dict]:
     work_group_index}`` where ``work_group_index`` counts from 1 within that
     role. An entry written as ``"Featuring: A, B"`` is split on commas into
     separate ``"Featuring"`` credits (prefix removed), each indexed from 1.
-    Names are kept whole — only the Featuring group is split — and blank entries
-    are dropped.
+    Likewise a lyricist entry written as ``"Rap 詞：A／B"`` is split into
+    ``"rap_lyricist"`` credits, indexed from 1 in written order. Names are kept
+    whole — only those grouped entries are split — and blanks are dropped.
     """
     credits: list[dict] = []
     for work_type in CREDIT_COLUMNS:
         names = song.get(work_type) or []
         plain_index = 0
         featuring_index = 0
+        rap_index = 0
         for entry in names:
             if not entry:
                 continue
@@ -40,6 +49,21 @@ def parse_credits(song: dict) -> list[dict]:
                             "name": name,
                             "work_type": "Featuring",
                             "work_group_index": featuring_index,
+                        }
+                    )
+            elif work_type == "lyricist" and RAP_LYRICIST_PREFIX.match(entry):
+                # "Rap 詞：A／B" -> separate rap_lyricist credits A, B.
+                stripped = RAP_LYRICIST_PREFIX.sub("", entry)
+                for name in RAP_NAME_SEPARATORS.split(stripped):
+                    name = name.strip()
+                    if not name:
+                        continue
+                    rap_index += 1
+                    credits.append(
+                        {
+                            "name": name,
+                            "work_type": "rap_lyricist",
+                            "work_group_index": rap_index,
                         }
                     )
             else:

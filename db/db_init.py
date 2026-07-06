@@ -103,6 +103,7 @@ def create_etl_runs_table() -> None:
                 """
                 CREATE TABLE IF NOT EXISTS etl_runs (
                     batch_id     SERIAL PRIMARY KEY,
+                    stage        VARCHAR,  -- 'fetch' or 'transform'
                     status       VARCHAR,
                     finished_at  TIMESTAMPTZ
                 )

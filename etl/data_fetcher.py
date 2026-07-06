@@ -1,8 +1,8 @@
 from enum import Enum
 from pathlib import Path
 
-from db.database import Database
 from etl import api_service_903, ingest_charts, ingest_songs, utils
+from etl.base import ETLStage
 
 # Where song article images are saved, resolved from the repo root.
 ARTICLE_IMAGES_DIR = Path(__file__).resolve().parents[1] / "assets" / "article_images"
@@ -31,9 +31,12 @@ COLUMNS = (
 )
 
 
-class DataFetcher:
-    def __init__(self) -> None:
-        self.db_connection = Database()
+class DataFetcher(ETLStage):
+    stage = "fetch"
+
+    def run(self) -> int:
+        """Execute the fetch stage (see :meth:`scrape`)."""
+        return self.scrape()
 
     def scrape(self) -> int:
         """Scrape every not-yet-stored article and ingest it.
@@ -62,30 +65,6 @@ class DataFetcher:
             raise
         self._finish_batch(batch_id, "completed")
         return inserted
-
-    def _start_batch(self) -> int:
-        """Open a new ``etl_runs`` row and return its generated ``batch_id``.
-
-        The integer id is stamped on every row inserted during this run so a
-        batch can be traced back to (and rolled forward from) its run record.
-        """
-        with self.db_connection as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "INSERT INTO etl_runs (status) VALUES ('running') "
-                    "RETURNING batch_id"
-                )
-                return cur.fetchone()["batch_id"]
-
-    def _finish_batch(self, batch_id: int, status: str) -> None:
-        """Mark an ``etl_runs`` batch finished with the given ``status``."""
-        with self.db_connection as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "UPDATE etl_runs SET status = %s, finished_at = now() "
-                    "WHERE batch_id = %s",
-                    (status, batch_id),
-                )
 
     def _get_unfetched_ids(self) -> list[int]:
         """Return the article ids that are not yet stored, oldest first.
