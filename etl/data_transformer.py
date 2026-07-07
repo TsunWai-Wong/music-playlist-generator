@@ -65,7 +65,7 @@ class DataTransformer(ETLStage):
                 return cur.fetchall()
 
     def _get_untransformed_issues(self) -> list[dict]:
-        """Return ``raw.chinese_chart_issue`` rows not yet curated.
+        """Return ``raw.chinese_chart_issues`` rows not yet curated.
 
         Matched on ``article_id``; ordered by it so transforms happen in
         article order.
@@ -75,9 +75,9 @@ class DataTransformer(ETLStage):
                 cur.execute(
                     """
                     SELECT r.*
-                    FROM raw.chinese_chart_issue r
+                    FROM raw.chinese_chart_issues r
                     WHERE NOT EXISTS (
-                        SELECT 1 FROM curated.chinese_chart_issue c
+                        SELECT 1 FROM curated.chinese_chart_issues c
                         WHERE c.article_id = r.article_id
                     )
                     ORDER BY r.article_id
@@ -86,13 +86,17 @@ class DataTransformer(ETLStage):
                 return cur.fetchall()
 
     def _get_issue_items(self, raw_issue_id: int) -> list[dict]:
-        """Return the ``raw.chinese_chart_item`` rows for one raw issue, by rank."""
+        """Return the ``raw.chinese_chart_items`` rows for one raw issue, by rank.
+
+        ``song_name`` is not selected: the curated items table doesn't carry it
+        (it lives on ``curated.songs``).
+        """
         with self.db_connection as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT rank, last_week_rank, song_id_903, song_name, audio_url
-                    FROM raw.chinese_chart_item
+                    SELECT rank, last_week_rank, song_id_903, audio_url
+                    FROM raw.chinese_chart_items
                     WHERE issue_id = %s
                     ORDER BY rank
                     """,

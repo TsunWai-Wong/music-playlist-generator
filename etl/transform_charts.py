@@ -39,7 +39,7 @@ def parse_year_week(
 
 
 def transform_issue(issue: dict) -> dict:
-    """Build a ``curated.chinese_chart_issue`` row from a raw issue row.
+    """Build a ``curated.chinese_chart_issues`` row from a raw issue row.
 
     Splits the title's ``2026年 第N周`` into ``year`` / ``week`` (see
     :func:`parse_year_week`); the other columns carry over from raw.
@@ -62,7 +62,7 @@ def insert_issue_to_curated(
     """Insert a transformed issue and its items into the curated chart tables.
 
     ``transformed_issue`` comes from :func:`transform_issue`; ``items`` are the
-    raw ``raw.chinese_chart_item`` rows for that issue. Upserts the issue on its
+    raw ``raw.chinese_chart_items`` rows for that issue. Upserts the issue on its
     unique ``article_id``, replaces its items, and stamps ``batch_id`` — all in
     one transaction. Returns the curated issue id.
     """
@@ -70,7 +70,7 @@ def insert_issue_to_curated(
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO curated.chinese_chart_issue
+                INSERT INTO curated.chinese_chart_issues
                     (article_id, chart_week_id_903, year, week, title,
                      publish_time, last_update_datetime, batch_id)
                 VALUES
@@ -93,16 +93,17 @@ def insert_issue_to_curated(
 
             # Replace prior items for this issue so a re-run doesn't duplicate.
             cur.execute(
-                "DELETE FROM curated.chinese_chart_item WHERE issue_id = %s",
+                "DELETE FROM curated.chinese_chart_items WHERE issue_id = %s",
                 (issue_id,),
             )
 
+            # song_name is not copied: it lives on curated.songs (via song_id_903).
             cur.executemany(
                 """
-                INSERT INTO curated.chinese_chart_item
-                    (issue_id, rank, last_week_rank, song_id_903, song_name,
+                INSERT INTO curated.chinese_chart_items
+                    (issue_id, rank, last_week_rank, song_id_903,
                      audio_url, batch_id)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s)
                 """,
                 [
                     (
@@ -110,7 +111,6 @@ def insert_issue_to_curated(
                         item["rank"],
                         item["last_week_rank"],
                         item["song_id_903"],
-                        item["song_name"],
                         item["audio_url"],
                         batch_id,
                     )

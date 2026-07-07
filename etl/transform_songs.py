@@ -17,13 +17,13 @@ RAP_NAME_SEPARATORS = re.compile(r"[／/,、]")
 
 
 def parse_credits(song: dict) -> list[dict]:
-    """Flatten a raw song's artist arrays into ``curated.creation`` credits.
+    """Flatten a raw song's artist arrays into ``curated.songs_artists_roles`` credits.
 
     ``song`` is a ``raw.songs`` row. For each role column (singer, composer,
     ...), every entry becomes a credit dict ``{name, work_type,
     work_group_index}`` where ``work_group_index`` counts from 1 within that
     role. An entry written as ``"Featuring: A, B"`` is split on commas into
-    separate ``"Featuring"`` credits (prefix removed), each indexed from 1.
+    separate ``"featuring"`` credits (prefix removed), each indexed from 1.
     Likewise a lyricist entry written as ``"Rap 詞：A／B"`` is split into
     ``"rap_lyricist"`` credits, indexed from 1 in written order. Names are kept
     whole — only those grouped entries are split — and blanks are dropped.
@@ -47,7 +47,7 @@ def parse_credits(song: dict) -> list[dict]:
                     credits.append(
                         {
                             "name": name,
-                            "work_type": "Featuring",
+                            "work_type": "featuring",
                             "work_group_index": featuring_index,
                         }
                     )
@@ -107,10 +107,11 @@ def insert_song_to_curated(db: Database, transformed: dict, batch_id: int) -> in
     """Insert a transformed song (from :func:`transform_song`) into curated tables.
 
     Upserts ``curated.songs`` on its unique ``article_id_903``, then for each
-    credit upserts the artist by name into ``curated.artists`` and records the
-    link in ``curated.creation``. The whole song is written in one transaction,
-    stamped with ``batch_id``. Re-running replaces the song's existing creation
-    rows, so it is idempotent. Returns the curated song id.
+    credit upserts the artist by name into ``curated.artists``, resolves the
+    role id from ``curated.roles`` (inserting unseen roles), and records the
+    link in ``curated.songs_artists_roles``. The whole song is written in one
+    transaction, stamped with ``batch_id``. Re-running replaces the song's
+    existing credit rows, so it is idempotent. Returns the curated song id.
     """
     song = transformed["song"]
 
@@ -142,7 +143,8 @@ def insert_song_to_curated(db: Database, transformed: dict, batch_id: int) -> in
 
             # Replace prior credits for this song so a re-run doesn't duplicate.
             cur.execute(
-                "DELETE FROM curated.creation WHERE song_id = %s", (song_id,)
+                "DELETE FROM curated.songs_artists_roles WHERE song_id = %s",
+                (song_id,),
             )
 
             for credit in transformed["credits"]:
@@ -157,17 +159,28 @@ def insert_song_to_curated(db: Database, transformed: dict, batch_id: int) -> in
                 )
                 artist_id = cur.fetchone()["id"]
 
+                # Resolve the role id, inserting the role if it's new.
                 cur.execute(
                     """
-                    INSERT INTO curated.creation
-                        (song_id, artist_id, work_type, work_group_index)
+                    INSERT INTO curated.roles (role_name) VALUES (%s)
+                    ON CONFLICT (role_name) DO UPDATE SET role_name = EXCLUDED.role_name
+                    RETURNING id
+                    """,
+                    (credit["work_type"],),
+                )
+                role_id = cur.fetchone()["id"]
+
+                cur.execute(
+                    """
+                    INSERT INTO curated.songs_artists_roles
+                        (song_id, artist_id, role_id, work_group_index)
                     VALUES (%s, %s, %s, %s)
-                    ON CONFLICT (song_id, artist_id, work_type) DO NOTHING
+                    ON CONFLICT (song_id, artist_id, role_id) DO NOTHING
                     """,
                     (
                         song_id,
                         artist_id,
-                        credit["work_type"],
+                        role_id,
                         credit["work_group_index"],
                     ),
                 )

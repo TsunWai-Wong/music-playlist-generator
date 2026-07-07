@@ -26,7 +26,7 @@ COLUMNS = (
     (
         ArticleType.CHINESE_CHART,
         7,  # column id
-        "SELECT MAX(article_id) AS id FROM raw.chinese_chart_issue",
+        "SELECT MAX(article_id) AS id FROM raw.chinese_chart_issues",
         ),
 )
 
@@ -45,7 +45,7 @@ class DataFetcher(ETLStage):
         article ids missing from the database, then for each fetches the detail
         payload and hands it to :meth:`_ingest_article`, which parses and stores
         understood article types (songs into ``raw.songs``; charts into
-        ``raw.chinese_chart_issue`` / ``raw.chinese_chart_item``) stamped with
+        ``raw.chinese_chart_issues`` / ``raw.chinese_chart_items``) stamped with
         the batch id. Ids with no article, or of an unsupported type, are
         skipped. The batch is marked completed on success or failed if a scrape
         raises. Returns the number of articles inserted.
@@ -119,7 +119,7 @@ class DataFetcher(ETLStage):
         ``data`` is the full ``{"response": ...}`` JSON from the article-detail
         API. Song articles (:attr:`ArticleType.SONG`) are parsed and written to
         ``raw.songs``; chart articles (:attr:`ArticleType.CHINESE_CHART`) to
-        ``raw.chinese_chart_issue`` / ``raw.chinese_chart_item``. Every row is
+        ``raw.chinese_chart_issues`` / ``raw.chinese_chart_items``. Every row is
         stamped with ``batch_id``. Returns ``True`` when something was inserted
         and ``False`` for unsupported article types.
         """

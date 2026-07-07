@@ -10,8 +10,8 @@ def parse_chart(payload: dict) -> dict:
     (``article_type`` == :attr:`ArticleType.CHINESE_CHART`). Returns a dict
     with two keys matching the chart tables:
 
-    - ``"issue"``: a single ``raw.chinese_chart_issue`` row.
-    - ``"items"``: a list of ``raw.chinese_chart_item`` rows, one per
+    - ``"issue"``: a single ``raw.chinese_chart_issues`` row.
+    - ``"items"``: a list of ``raw.chinese_chart_items`` rows, one per
       ranked song, sorted by ``rank``. Each item keeps ``song_id_903`` (the
       my903 song id) rather than a local ``raw.songs`` id; the inserter
       resolves the foreign key.
@@ -50,8 +50,8 @@ def parse_chart(payload: dict) -> dict:
 def insert_chart_to_db(db: Database, info: dict, batch_id: int) -> int:
     """Insert a parsed chart (from :func:`parse_chart`) into the chart tables.
 
-    Writes one ``raw.chinese_chart_issue`` header row and one
-    ``raw.chinese_chart_item`` row per ranked song, all stamped with
+    Writes one ``raw.chinese_chart_issues`` header row and one
+    ``raw.chinese_chart_items`` row per ranked song, all stamped with
     ``batch_id``. The whole chart is written in a single transaction.
 
     Re-scraping the same article is idempotent: the issue is upserted on its
@@ -65,7 +65,7 @@ def insert_chart_to_db(db: Database, info: dict, batch_id: int) -> int:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO raw.chinese_chart_issue
+                INSERT INTO raw.chinese_chart_issues
                     (article_id, chart_week_id_903, title, publish_time,
                      last_update_datetime, batch_id)
                 VALUES
@@ -87,14 +87,14 @@ def insert_chart_to_db(db: Database, info: dict, batch_id: int) -> int:
             # Replace any items from a previous scrape of this issue so a
             # re-run doesn't accumulate duplicate rows.
             cur.execute(
-                "DELETE FROM raw.chinese_chart_item WHERE issue_id = %s",
+                "DELETE FROM raw.chinese_chart_items WHERE issue_id = %s",
                 (issue_id,),
             )
 
             # Insert every ranked song for this issue in a single batch.
             cur.executemany(
                 """
-                INSERT INTO raw.chinese_chart_item
+                INSERT INTO raw.chinese_chart_items
                     (issue_id, rank, last_week_rank, song_id_903,
                      song_name, audio_url, batch_id)
                 VALUES (%s, %s, %s, %s, %s, %s, %s)
