@@ -1,7 +1,12 @@
+import logging
 import random
 import time
 
 import requests
+
+from etl.etl_logging import log_event
+
+logger = logging.getLogger("etl.api")
 
 ARTICLE_LIST_URL = "https://www.my903.com/api/article/list"
 ARTICLE_DETAIL_URL = "https://www.my903.com/api/article/{article_id}"
@@ -78,8 +83,16 @@ def fetch_article(article_id: int) -> dict:
 
     for attempt in range(1, MAX_API_RETRIES + 1):
         try:
+            started = time.monotonic()
             response = requests.get(url, headers=headers, timeout=30)
             response.raise_for_status()
+            log_event(
+                logger,
+                logging.DEBUG,
+                "article_fetched",
+                article_id=article_id,
+                duration_ms=int((time.monotonic() - started) * 1000),
+            )
             return response.json()
         except requests.RequestException as exc:
             status = (
@@ -88,7 +101,17 @@ def fetch_article(article_id: int) -> dict:
             retryable = status is None or status in RETRY_STATUS_CODES
             if not retryable or attempt == MAX_API_RETRIES:
                 raise
-            time.sleep(RETRY_BACKOFF_SECONDS * 2 ** (attempt - 1))
+            backoff = RETRY_BACKOFF_SECONDS * 2 ** (attempt - 1)
+            log_event(
+                logger,
+                logging.WARNING,
+                "api_retry",
+                article_id=article_id,
+                status=status,
+                attempt=attempt,
+                backoff_s=backoff,
+            )
+            time.sleep(backoff)
 
     # The loop always returns or raises; this satisfies static analysis.
     raise RuntimeError(f"Failed to fetch article {article_id}")

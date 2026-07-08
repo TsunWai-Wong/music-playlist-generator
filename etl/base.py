@@ -1,15 +1,21 @@
+import logging
+import time
 from abc import ABC, abstractmethod
 
 from db.database import Database
+from etl.etl_logging import log_event
+
+logger = logging.getLogger("etl.base")
 
 
 class ETLStage(ABC):
     """Base class for pipeline stages, providing the ``etl_runs`` batch lifecycle.
 
-    A stage (fetch, transform, ...) opens a batch when it starts, stamps the
-    generated ``batch_id`` on every row it writes, and closes the batch as
+    :meth:`run` is a template method: it opens a batch, logs the run lifecycle,
+    delegates the stage's work to :meth:`_execute`, and closes the batch as
     ``completed`` or ``failed``. Subclasses set :attr:`stage` and implement
-    :meth:`run`.
+    :meth:`_execute`; the generated ``batch_id`` is stamped on every row the
+    stage writes.
     """
 
     stage: str  # e.g. "fetch" / "transform"; recorded on the etl_runs row
@@ -17,9 +23,42 @@ class ETLStage(ABC):
     def __init__(self) -> None:
         self.db_connection = Database()
 
-    @abstractmethod
     def run(self) -> int:
-        """Execute the stage and return the number of records processed."""
+        """Run the stage inside an ``etl_runs`` batch; return the record count."""
+        batch_id = self._start_batch()
+        log_event(
+            logger, logging.INFO, "run_started", stage=self.stage, batch_id=batch_id
+        )
+        started = time.monotonic()
+        try:
+            count = self._execute(batch_id)
+        except Exception as exc:
+            self._finish_batch(batch_id, "failed")
+            log_event(
+                logger,
+                logging.ERROR,
+                "run_failed",
+                stage=self.stage,
+                batch_id=batch_id,
+                duration_s=round(time.monotonic() - started, 1),
+                error=repr(exc),
+            )
+            raise
+        self._finish_batch(batch_id, "completed")
+        log_event(
+            logger,
+            logging.INFO,
+            "run_completed",
+            stage=self.stage,
+            batch_id=batch_id,
+            count=count,
+            duration_s=round(time.monotonic() - started, 1),
+        )
+        return count
+
+    @abstractmethod
+    def _execute(self, batch_id: int) -> int:
+        """Do the stage's work under ``batch_id``; return the record count."""
 
     def _start_batch(self) -> int:
         """Open a new ``etl_runs`` row and return its generated ``batch_id``.

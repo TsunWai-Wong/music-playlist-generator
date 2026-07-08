@@ -1,9 +1,16 @@
+import logging
 import re
 
 from db.database import Database
+from etl.etl_logging import log_event
+
+logger = logging.getLogger("etl.transform_songs")
 
 # raw.songs array columns; each plain entry is credited under this work_type.
 CREDIT_COLUMNS = ("singer", "composer", "arranger", "lyricist", "producer")
+
+# Roles seeded in curated.roles; anything else is an unexpected new role.
+KNOWN_ROLES = frozenset(CREDIT_COLUMNS) | {"featuring", "rap_lyricist"}
 
 # An entry written as "Featuring: A, B" is a featured-artist group, not a name.
 FEATURING_PREFIX = re.compile(r"^\s*featuring\s*:\s*", re.IGNORECASE)
@@ -160,6 +167,14 @@ def insert_song_to_curated(db: Database, transformed: dict, batch_id: int) -> in
                 artist_id = cur.fetchone()["id"]
 
                 # Resolve the role id, inserting the role if it's new.
+                if credit["work_type"] not in KNOWN_ROLES:
+                    log_event(
+                        logger,
+                        logging.WARNING,
+                        "unknown_role",
+                        role=credit["work_type"],
+                        song_id=song_id,
+                    )
                 cur.execute(
                     """
                     INSERT INTO curated.roles (role_name) VALUES (%s)

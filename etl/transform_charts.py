@@ -1,7 +1,11 @@
+import logging
 import re
 from datetime import datetime
 
 from db.database import Database
+from etl.etl_logging import log_event
+
+logger = logging.getLogger("etl.transform_charts")
 
 # Chinese numerals used in chart-week titles, e.g. 第二十六周 -> week 26.
 _ZH_DIGITS = {
@@ -35,6 +39,9 @@ def parse_year_week(
     match = _TITLE_RE.search(title or "")
     if match:
         return int(match.group(1)), _zh_to_int(match.group(2))
+    # The station changed its title format (or a special issue): flag it, since
+    # week stays NULL until the parser learns the new shape.
+    log_event(logger, logging.WARNING, "unparsed_week", title=title)
     return (publish_time.year if publish_time is not None else None), None
 
 

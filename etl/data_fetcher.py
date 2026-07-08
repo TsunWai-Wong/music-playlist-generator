@@ -1,8 +1,12 @@
+import logging
 from enum import Enum
 from pathlib import Path
 
 from etl import api_service_903, ingest_charts, ingest_songs, utils
 from etl.base import ETLStage
+from etl.etl_logging import log_event
+
+logger = logging.getLogger("etl.fetch")
 
 # Where song article images are saved, resolved from the repo root.
 ARTICLE_IMAGES_DIR = Path(__file__).resolve().parents[1] / "assets" / "article_images"
@@ -34,36 +38,30 @@ COLUMNS = (
 class DataFetcher(ETLStage):
     stage = "fetch"
 
-    def run(self) -> int:
-        """Execute the fetch stage (see :meth:`scrape`)."""
-        return self.scrape()
-
     def scrape(self) -> int:
+        """Fetch every not-yet-stored article (alias for :meth:`run`)."""
+        return self.run()
+
+    def _execute(self, batch_id: int) -> int:
         """Scrape every not-yet-stored article and ingest it.
 
-        Opens an ``etl_runs`` batch, asks :meth:`_get_unfetched_ids` for the
-        article ids missing from the database, then for each fetches the detail
-        payload and hands it to :meth:`_ingest_article`, which parses and stores
-        understood article types (songs into ``raw.songs``; charts into
+        Asks :meth:`_get_unfetched_ids` for the article ids missing from the
+        database, then for each fetches the detail payload and hands it to
+        :meth:`_ingest_article`, which parses and stores understood article
+        types (songs into ``raw.songs``; charts into
         ``raw.chinese_chart_issues`` / ``raw.chinese_chart_items``) stamped with
         the batch id. Ids with no article, or of an unsupported type, are
-        skipped. The batch is marked completed on success or failed if a scrape
-        raises. Returns the number of articles inserted.
+        skipped. Returns the number of articles inserted. (The surrounding
+        batch lifecycle lives in :meth:`ETLStage.run`.)
         """
-        batch_id = self._start_batch()
         inserted = 0
-        try:
-            for article_id in self._get_unfetched_ids():
-                data = api_service_903.fetch_article(article_id)
-                if not data.get("response"):
-                    continue  # no article at this id
+        for article_id in self._get_unfetched_ids():
+            data = api_service_903.fetch_article(article_id)
+            if not data.get("response"):
+                continue  # no article at this id
 
-                if self._ingest_article(data, batch_id):
-                    inserted += 1
-        except Exception:
-            self._finish_batch(batch_id, "failed")
-            raise
-        self._finish_batch(batch_id, "completed")
+            if self._ingest_article(data, batch_id):
+                inserted += 1
         return inserted
 
     def _get_unfetched_ids(self) -> list[int]:
@@ -98,6 +96,14 @@ class DataFetcher(ETLStage):
                 if not new_ids:
                     break  # whole page at/below the mark -> nothing newer below
             ids.sort()  # ascending id, so the run keeps MAX(id) a contiguous frontier
+            log_event(
+                logger,
+                logging.INFO,
+                "unfetched_ids_resolved",
+                column_id=column_id,
+                watermark=watermark,
+                new_ids=len(ids),
+            )
             unfetched.extend(ids)
         return unfetched
 
@@ -127,15 +133,43 @@ class DataFetcher(ETLStage):
         if article_type == ArticleType.SONG.value:
             song = ingest_songs.parse_song(data)
             ingest_songs.insert_song_to_db(self.db_connection, song, batch_id)
-            utils.save_image(
-                song["image_url"],
-                ARTICLE_IMAGES_DIR,
-                f"img-article-{song['article_id_903']}",
+            log_event(
+                logger,
+                logging.INFO,
+                "article_ingested",
+                batch_id=batch_id,
+                article_id=song["article_id_903"],
+                article_type="SONG",
             )
+            # A dead image URL shouldn't fail the whole batch; log and move on.
+            try:
+                utils.save_image(
+                    song["image_url"],
+                    ARTICLE_IMAGES_DIR,
+                    f"img-article-{song['article_id_903']}",
+                )
+            except Exception as exc:
+                log_event(
+                    logger,
+                    logging.WARNING,
+                    "image_save_failed",
+                    batch_id=batch_id,
+                    article_id=song["article_id_903"],
+                    url=song["image_url"],
+                    error=repr(exc),
+                )
             return True
         if article_type == ArticleType.CHINESE_CHART.value:
             ingest_charts.insert_chart_to_db(
                 self.db_connection, ingest_charts.parse_chart(data), batch_id
+            )
+            log_event(
+                logger,
+                logging.INFO,
+                "article_ingested",
+                batch_id=batch_id,
+                article_id=data["response"]["article_id"],
+                article_type="CHINESE_CHART",
             )
             return True
         return False
