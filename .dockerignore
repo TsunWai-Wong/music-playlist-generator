@@ -1,0 +1,11 @@
+.git/
+.venv/
+__pycache__/
+**/__pycache__/
+.env
+logs/
+assets/
+.claude/
+.dockerignore
+Dockerfile
+docker-compose.yml

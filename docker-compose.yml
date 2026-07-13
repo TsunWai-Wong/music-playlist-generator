@@ -17,5 +17,23 @@ services:
       timeout: 5s
       retries: 5
 
+  # One-shot batch job, not a long-running service: run it with
+  #   docker compose run --rm etl [init|fetch|transform|all]
+  # The "etl" profile keeps `docker compose up -d` starting only the db.
+  etl:
+    build: .
+    container_name: pop-can-etl
+    profiles: ["etl"]
+    environment:
+      # Inside the compose network the database's hostname is the service name.
+      DATABASE_URL: postgresql://sunnywong:${POSTGRES_PASSWORD:-postgres}@db:5432/cantopop
+    volumes:
+      # Keep scraped images and logs on the host, outside the container lifecycle.
+      - ./assets:/app/assets
+      - ./logs:/app/logs
+    depends_on:
+      db:
+        condition: service_healthy
+
 volumes:
   pgdata:
