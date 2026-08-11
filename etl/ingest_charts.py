@@ -20,7 +20,6 @@ def parse_chart(payload: dict) -> dict:
 
     issue = {
         "article_id": article["article_id"],
-        # chart_week_id_903 is the raw my903 id, transformed to year/week later.
         "chart_week_id_903": article.get("song_chart_week_id"),
         "title": article["title"],
         # publish_time is the article's schedule_ts.

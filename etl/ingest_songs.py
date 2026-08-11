@@ -57,9 +57,12 @@ def insert_song_to_db(db: Database, song: dict, batch_id: int) -> int:
     """Insert a parsed song row (from :func:`parse_song`) into ``raw.songs``.
 
     ``song``'s keys must match ``raw.songs`` column names; ``batch_id`` is
-    added to tag the row with its scrape run. Returns the ``id`` of the
-    newly inserted row. The surrounding ``Database`` context manager commits
-    on success and rolls back if the insert raises.
+    added to tag the row with its scrape run. The site sometimes publishes the
+    same song under more than one article, so a row whose ``song_id_903`` (or
+    ``article_id_903``) is already stored is skipped — the first occurrence
+    wins — and ``None`` is returned instead of the new row id. The surrounding
+    ``Database`` context manager commits on success and rolls back if the
+    insert raises.
     """
     song = {**song, "batch_id": batch_id}
     columns = list(song)
@@ -67,10 +70,11 @@ def insert_song_to_db(db: Database, song: dict, batch_id: int) -> int:
     placeholders = ", ".join(f"%({column})s" for column in columns)
     query = (
         f"INSERT INTO raw.songs ({column_list}) "
-        f"VALUES ({placeholders}) RETURNING id"
+        f"VALUES ({placeholders}) ON CONFLICT DO NOTHING RETURNING id"
     )
 
     with db as conn:
         with conn.cursor() as cur:
             cur.execute(query, song)
-            return cur.fetchone()["id"]
+            row = cur.fetchone()
+    return row["id"] if row else None

@@ -132,7 +132,22 @@ class DataFetcher(ETLStage):
         article_type = data["response"]["article_type"]
         if article_type == ArticleType.SONG.value:
             song = ingest_songs.parse_song(data)
-            ingest_songs.insert_song_to_db(self.db_connection, song, batch_id)
+            song_row_id = ingest_songs.insert_song_to_db(
+                self.db_connection, song, batch_id
+            )
+            if song_row_id is None:
+                # The site republished an already-stored song under a new
+                # article; keep the first occurrence and skip this one.
+                log_event(
+                    logger,
+                    logging.INFO,
+                    "duplicate_song_skipped",
+                    batch_id=batch_id,
+                    article_id=song["article_id_903"],
+                    song_id_903=song["song_id_903"],
+                    song_name=song["song_name"],
+                )
+                return False
             log_event(
                 logger,
                 logging.INFO,

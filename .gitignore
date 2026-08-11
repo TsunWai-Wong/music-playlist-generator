@@ -3,3 +3,4 @@ __pycache__/
 uv.lock
 .env
 logs/
+assets/article_images/
