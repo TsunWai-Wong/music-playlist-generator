@@ -8,7 +8,7 @@ create them all in dependency order (e.g. ``chinese_chart_items`` references
 ``curated.songs``, ``curated.artists`` and ``curated.roles``).
 """
 
-from db.database import Database
+from pop_can.db.database import Database
 
 
 def create_raw_schema() -> None:

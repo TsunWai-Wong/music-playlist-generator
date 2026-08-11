@@ -14,7 +14,7 @@ from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
 
 # Log directory at the repo root, independent of the working directory.
-LOG_DIR = Path(__file__).resolve().parents[1] / "logs"
+LOG_DIR = Path(__file__).resolve().parents[2] / "logs"
 LOG_FILE = LOG_DIR / "etl.log"
 LOG_BACKUP_DAYS = 30
 

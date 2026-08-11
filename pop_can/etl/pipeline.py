@@ -1,5 +1,5 @@
-from etl.data_fetcher import DataFetcher
-from etl.data_transformer import DataTransformer
+from pop_can.etl.data_fetcher import DataFetcher
+from pop_can.etl.data_transformer import DataTransformer
 
 
 class ETLPipeline:

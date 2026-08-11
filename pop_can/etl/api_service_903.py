@@ -4,7 +4,7 @@ import time
 
 import requests
 
-from etl.etl_logging import log_event
+from pop_can.etl.etl_logging import log_event
 
 logger = logging.getLogger("etl.api")
 

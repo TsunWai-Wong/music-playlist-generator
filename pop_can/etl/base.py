@@ -2,8 +2,8 @@ import logging
 import time
 from abc import ABC, abstractmethod
 
-from db.database import Database
-from etl.etl_logging import log_event
+from pop_can.db.database import Database
+from pop_can.etl.etl_logging import log_event
 
 logger = logging.getLogger("etl.base")
 

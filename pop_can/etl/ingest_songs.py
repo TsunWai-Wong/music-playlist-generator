@@ -1,7 +1,7 @@
 from datetime import datetime
 
-from db.database import Database
-from etl.utils import HKT, html_to_text
+from pop_can.db.database import Database
+from pop_can.etl.utils import HKT, html_to_text
 
 
 def parse_song(payload: dict) -> dict:

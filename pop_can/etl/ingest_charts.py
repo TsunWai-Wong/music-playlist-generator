@@ -1,5 +1,5 @@
-from db.database import Database
-from etl.utils import parse_hkt_time
+from pop_can.db.database import Database
+from pop_can.etl.utils import parse_hkt_time
 
 
 def parse_chart(payload: dict) -> dict:

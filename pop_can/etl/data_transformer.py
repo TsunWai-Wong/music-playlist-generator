@@ -1,8 +1,8 @@
 import logging
 
-from etl import transform_charts, transform_songs
-from etl.base import ETLStage
-from etl.etl_logging import log_event
+from pop_can.etl import transform_charts, transform_songs
+from pop_can.etl.base import ETLStage
+from pop_can.etl.etl_logging import log_event
 
 logger = logging.getLogger("etl.transform")
 

@@ -2,14 +2,14 @@ import logging
 from enum import Enum
 from pathlib import Path
 
-from etl import api_service_903, ingest_charts, ingest_songs, utils
-from etl.base import ETLStage
-from etl.etl_logging import log_event
+from pop_can.etl import api_service_903, ingest_charts, ingest_songs, utils
+from pop_can.etl.base import ETLStage
+from pop_can.etl.etl_logging import log_event
 
 logger = logging.getLogger("etl.fetch")
 
 # Where song article images are saved, resolved from the repo root.
-ARTICLE_IMAGES_DIR = Path(__file__).resolve().parents[1] / "assets" / "article_images"
+ARTICLE_IMAGES_DIR = Path(__file__).resolve().parents[2] / "assets" / "article_images"
 
 
 class ArticleType(Enum):

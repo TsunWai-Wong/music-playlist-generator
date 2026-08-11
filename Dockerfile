@@ -8,5 +8,5 @@ RUN uv sync --frozen --no-dev
 
 COPY . .
 
-ENTRYPOINT ["uv", "run", "python", "main.py"]
+ENTRYPOINT ["uv", "run", "python", "etl.py"]
 CMD ["all"]

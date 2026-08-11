@@ -2,8 +2,8 @@ import logging
 import re
 from datetime import datetime
 
-from db.database import Database
-from etl.etl_logging import log_event
+from pop_can.db.database import Database
+from pop_can.etl.etl_logging import log_event
 
 logger = logging.getLogger("etl.transform_charts")
 
