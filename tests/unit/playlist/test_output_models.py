@@ -1,0 +1,446 @@
+"""Tests for the models the workflow stages pass to each other.
+
+One small, entirely fictional playlist (made-up songs and artists, no real
+lyrics) is built by the helpers below. Its tracks are deliberately not in song
+id order, so a round trip that sorted or re-keyed them would be noticed.
+"""
+
+import json
+import math
+from collections.abc import Callable
+
+import pytest
+from pydantic import ValidationError
+
+from pop_can.playlist.models import (
+    EvaluatedCandidate,
+    EvaluationScores,
+    FinalPlaylist,
+    IssueCode,
+    LyricPassage,
+    PassageSource,
+    PlaylistTrack,
+    RetrievalSignals,
+    SongCandidate,
+    SongSummary,
+    ValidationIssue,
+    ValidationResult,
+)
+
+
+def make_passages() -> list[LyricPassage]:
+    """Build one lyric passage and one description passage."""
+    return [
+        LyricPassage(
+            passage_id="p1",
+            source=PassageSource.LYRIC,
+            text="The last bus hums beneath the rain",
+        ),
+        LyricPassage(
+            passage_id="p2",
+            source=PassageSource.DESCRIPTION,
+            text="A quiet song about travelling home after a long night.",
+        ),
+    ]
+
+
+def make_candidate(song_id: int = 117) -> SongCandidate:
+    """Build a candidate found by the full-text search only.
+
+    Args:
+        song_id: The id of the fictional song.
+
+    Returns:
+        A candidate with two passages and no semantic signal.
+    """
+    return SongCandidate(
+        song=SongSummary(
+            song_id=song_id,
+            title="Night Bus Home",
+            singers=["Lena Harbor"],
+            release_year=2009,
+        ),
+        signals=RetrievalSignals(text_score=7.25, text_rank=2, fused_score=0.0161),
+        passages=make_passages(),
+    )
+
+
+def make_track(
+    song_id: int,
+    title: str,
+    singers: list[str],
+    scores: EvaluationScores,
+    explanation: str,
+) -> PlaylistTrack:
+    """Build one playlist track.
+
+    Args:
+        song_id: The id of the fictional song.
+        title: The song's title.
+        singers: The song's singers.
+        scores: The track's evaluation scores.
+        explanation: Why the song fits.
+
+    Returns:
+        The track.
+    """
+    return PlaylistTrack(
+        song=SongSummary(song_id=song_id, title=title, singers=singers),
+        scores=scores,
+        explanation=explanation,
+    )
+
+
+def make_playlist() -> FinalPlaylist:
+    """Build the fictional playlist: three songs, unsorted ids, one issue."""
+    tracks = [
+        make_track(
+            302,
+            "Paper Lanterns",
+            ["The Quiet Meadows"],
+            EvaluationScores(theme=0.91, mood=0.85, scenario=0.7, overall=0.88),
+            "Opens softly and sets a hopeful mood.",
+        ),
+        make_track(
+            117,
+            "Night Bus Home",
+            ["Lena Harbor"],
+            EvaluationScores(theme=0.8, mood=0.75, artist_preference=1.0, overall=0.82),
+            "A late-night journey that suits the driving scenario.",
+        ),
+        make_track(
+            245,
+            "Second Spring",
+            ["Lena Harbor", "Miro Vale"],
+            EvaluationScores(theme=0.95, overall=0.9),
+            "Closes the playlist on a fresh start.",
+        ),
+    ]
+    issue = ValidationIssue(
+        code=IssueCode.ARTIST_CAP_EXCEEDED,
+        message="Lena Harbor appears twice.",
+        song_ids=[117, 245],
+    )
+    return FinalPlaylist(
+        title="Starting Over, Slowly",
+        description="Hopeful late-night songs about new beginnings.",
+        tracks=tracks,
+        validation=ValidationResult(issues=[issue]),
+    )
+
+
+@pytest.fixture
+def playlist() -> FinalPlaylist:
+    """The fictional final playlist."""
+    return make_playlist()
+
+
+@pytest.fixture
+def parsed(playlist: FinalPlaylist) -> dict[str, object]:
+    """The fictional playlist as the JSON a client would receive, parsed."""
+    return json.loads(playlist.model_dump_json())
+
+
+def test_final_playlist_round_trips_through_json(playlist: FinalPlaylist) -> None:
+    """Serializing to JSON and loading it again gives an equal playlist."""
+    restored = FinalPlaylist.model_validate_json(playlist.model_dump_json())
+
+    assert restored == playlist
+
+
+def test_round_trip_keeps_ids_and_ordering(playlist: FinalPlaylist) -> None:
+    """Song ids come back in playing order, not sorted."""
+    restored = FinalPlaylist.model_validate_json(playlist.model_dump_json())
+
+    assert [track.song.song_id for track in restored.tracks] == [302, 117, 245]
+
+
+def test_round_trip_keeps_scores(playlist: FinalPlaylist) -> None:
+    """Every score survives exactly, and a dimension not asked about stays None."""
+    restored = FinalPlaylist.model_validate_json(playlist.model_dump_json())
+
+    first, second, third = (track.scores for track in restored.tracks)
+    assert first == EvaluationScores(
+        theme=0.91, mood=0.85, scenario=0.7, artist_preference=None, overall=0.88
+    )
+    assert second.artist_preference == 1.0
+    assert second.scenario is None
+    assert third.mood is None
+    assert third.overall == 0.9
+
+
+def test_round_trip_keeps_explanations_and_validation(playlist: FinalPlaylist) -> None:
+    """Explanations, title, description and the validation issue survive."""
+    restored = FinalPlaylist.model_validate_json(playlist.model_dump_json())
+
+    assert [track.explanation for track in restored.tracks] == [
+        "Opens softly and sets a hopeful mood.",
+        "A late-night journey that suits the driving scenario.",
+        "Closes the playlist on a fresh start.",
+    ]
+    assert restored.title == "Starting Over, Slowly"
+    assert restored.description == "Hopeful late-night songs about new beginnings."
+    (issue,) = restored.validation.issues
+    assert issue.code is IssueCode.ARTIST_CAP_EXCEEDED
+    assert issue.song_ids == [117, 245]
+    assert not restored.validation.passed
+
+
+def test_json_text_uses_plain_values(
+    playlist: FinalPlaylist, parsed: dict[str, object]
+) -> None:
+    """The JSON holds ids as numbers, enums as strings and missing scores as null."""
+    assert parsed == playlist.model_dump(mode="json")
+    tracks = parsed["tracks"]
+    assert isinstance(tracks, list)
+    assert tracks[0]["song"]["song_id"] == 302
+    assert tracks[0]["scores"]["artist_preference"] is None
+    validation = parsed["validation"]
+    assert isinstance(validation, dict)
+    assert validation["issues"][0]["code"] == "artist_cap_exceeded"
+
+
+def test_candidate_round_trips_with_missing_signals() -> None:
+    """Signals a search did not provide stay None, and both passage sources survive."""
+    candidate = make_candidate()
+
+    restored = SongCandidate.model_validate_json(candidate.model_dump_json())
+
+    assert restored == candidate
+    assert restored.signals.semantic_score is None
+    assert restored.signals.semantic_rank is None
+    assert [passage.source for passage in restored.passages] == [
+        PassageSource.LYRIC,
+        PassageSource.DESCRIPTION,
+    ]
+
+
+def test_evaluated_candidate_round_trips_with_its_evidence() -> None:
+    """The candidate, scores, reason and cited passages all survive."""
+    evaluated = EvaluatedCandidate(
+        candidate=make_candidate(),
+        scores=EvaluationScores(theme=0.8, overall=0.8),
+        match=True,
+        reason="The bus imagery fits a late-night journey.",
+        evidence_passage_ids=["p1", "p2"],
+    )
+
+    restored = EvaluatedCandidate.model_validate_json(evaluated.model_dump_json())
+
+    assert restored == evaluated
+    assert restored.evidence_passage_ids == ["p1", "p2"]
+
+
+def test_a_playlist_with_repeated_songs_can_still_be_represented() -> None:
+    """Rules like unique songs are reported as issues, not refused by the model."""
+    track = make_track(
+        117,
+        "Night Bus Home",
+        ["Lena Harbor"],
+        EvaluationScores(theme=0.8, overall=0.8),
+        "Fits.",
+    )
+    issue = ValidationIssue(
+        code=IssueCode.DUPLICATE_SONG, message="Song 117 repeats.", song_ids=[117]
+    )
+
+    playlist = FinalPlaylist(
+        title="Repeats",
+        description="Same song twice.",
+        tracks=[track, track],
+        validation=ValidationResult(issues=[issue]),
+    )
+
+    restored = FinalPlaylist.model_validate_json(playlist.model_dump_json())
+    assert [item.song.song_id for item in restored.tracks] == [117, 117]
+
+
+def test_validation_result_passes_only_without_issues() -> None:
+    """``passed`` is true for an empty issue list and false otherwise."""
+    issue = ValidationIssue(code=IssueCode.WRONG_SONG_COUNT, message="Expected 12.")
+
+    assert ValidationResult().passed
+    assert not ValidationResult(issues=[issue]).passed
+
+
+def test_passed_is_not_written_to_json() -> None:
+    """``passed`` is derived, so it must not be serialized and then rejected on reload."""
+    dumped = json.loads(ValidationResult().model_dump_json())
+
+    assert dumped == {"issues": []}
+    assert ValidationResult.model_validate(dumped) == ValidationResult()
+
+
+@pytest.mark.parametrize("value", [0.0, 1.0])
+def test_scores_at_the_ends_of_the_scale_are_accepted(value: float) -> None:
+    """Both 0 and 1 are valid scores."""
+    scores = EvaluationScores(theme=value, mood=value, overall=value)
+
+    assert scores.theme == value
+    assert scores.mood == value
+
+
+@pytest.mark.parametrize("value", [-0.01, 1.01, math.nan, math.inf, -math.inf])
+def test_scores_outside_zero_to_one_are_rejected(value: float) -> None:
+    """Out-of-range and non-finite scores are rejected on every dimension."""
+    for field in ("theme", "mood", "scenario", "artist_preference", "overall"):
+        fields = {"theme": 0.5, "overall": 0.5} | {field: value}
+        with pytest.raises(ValidationError) as excinfo:
+            EvaluationScores.model_validate(fields)
+        assert excinfo.value.errors()[0]["loc"] == (field,)
+
+
+@pytest.mark.parametrize("field", ["text_score", "semantic_score", "fused_score"])
+def test_non_finite_retrieval_scores_are_rejected(field: str) -> None:
+    """A retrieval score of NaN or infinity is rejected."""
+    for value in (math.nan, math.inf):
+        with pytest.raises(ValidationError):
+            RetrievalSignals.model_validate({field: value})
+
+
+@pytest.mark.parametrize(
+    ("attempt", "location"),
+    [
+        pytest.param(
+            lambda: SongSummary(song_id=1, title="  "), ("title",), id="song-title"
+        ),
+        pytest.param(
+            lambda: SongSummary(song_id=1, title="Song", singers=[" "]),
+            ("singers", 0),
+            id="singer",
+        ),
+        pytest.param(
+            lambda: LyricPassage(passage_id="p1", source=PassageSource.LYRIC, text=""),
+            ("text",),
+            id="passage-text",
+        ),
+        pytest.param(
+            lambda: LyricPassage(passage_id=" ", source=PassageSource.LYRIC, text="x"),
+            ("passage_id",),
+            id="passage-id",
+        ),
+        pytest.param(
+            lambda: EvaluatedCandidate(
+                candidate=make_candidate(),
+                scores=EvaluationScores(theme=0.5, overall=0.5),
+                match=True,
+                reason="  ",
+            ),
+            ("reason",),
+            id="reason",
+        ),
+        pytest.param(
+            lambda: make_track(
+                1, "Song", [], EvaluationScores(theme=0.5, overall=0.5), " "
+            ),
+            ("explanation",),
+            id="explanation",
+        ),
+        pytest.param(
+            lambda: ValidationIssue(code=IssueCode.AVOIDED_ARTIST, message=""),
+            ("message",),
+            id="issue-message",
+        ),
+        pytest.param(
+            lambda: FinalPlaylist(
+                title=" ",
+                description="d",
+                tracks=[make_playlist().tracks[0]],
+                validation=ValidationResult(),
+            ),
+            ("title",),
+            id="playlist-title",
+        ),
+        pytest.param(
+            lambda: FinalPlaylist(
+                title="t",
+                description="",
+                tracks=[make_playlist().tracks[0]],
+                validation=ValidationResult(),
+            ),
+            ("description",),
+            id="playlist-description",
+        ),
+    ],
+)
+def test_blank_text_is_rejected(
+    attempt: Callable[[], object], location: tuple[str | int, ...]
+) -> None:
+    """Text that must say something cannot be blank, wherever it appears."""
+    with pytest.raises(ValidationError) as excinfo:
+        attempt()
+
+    assert excinfo.value.errors()[0]["loc"] == location
+
+
+def test_a_playlist_needs_at_least_one_track() -> None:
+    """An empty track list is rejected."""
+    with pytest.raises(ValidationError) as excinfo:
+        FinalPlaylist(
+            title="t", description="d", tracks=[], validation=ValidationResult()
+        )
+
+    assert excinfo.value.errors()[0]["loc"] == ("tracks",)
+
+
+def test_passage_ids_must_be_unique_within_a_candidate() -> None:
+    """Two passages sharing an id are rejected, naming the repeated id."""
+    passage = make_passages()[0]
+
+    with pytest.raises(ValidationError, match=r"repeated: \['p1'\]"):
+        SongCandidate(song=make_candidate().song, passages=[passage, passage])
+
+
+def test_evidence_must_cite_existing_passages() -> None:
+    """Evidence naming a passage the candidate lacks is rejected."""
+    with pytest.raises(ValidationError, match=r"unknown passage IDs: \['p9'\]"):
+        EvaluatedCandidate(
+            candidate=make_candidate(),
+            scores=EvaluationScores(theme=0.5, overall=0.5),
+            match=False,
+            reason="Cites a passage that is not there.",
+            evidence_passage_ids=["p1", "p9"],
+        )
+
+
+def test_evidence_is_optional() -> None:
+    """An evaluation may cite no passages."""
+    evaluated = EvaluatedCandidate(
+        candidate=make_candidate(),
+        scores=EvaluationScores(theme=0.5, overall=0.5),
+        match=False,
+        reason="Judged from the title alone.",
+    )
+
+    assert evaluated.evidence_passage_ids == []
+
+
+@pytest.mark.parametrize(
+    ("model", "data"),
+    [
+        (SongSummary, {"song_id": 1, "title": "Song", "album": "Extra"}),
+        (RetrievalSignals, {"bm25": 1.0}),
+        (EvaluationScores, {"theme": 0.5, "overall": 0.5, "vibe": 0.5}),
+        (ValidationResult, {"issues": [], "passed": True}),
+    ],
+    ids=["song", "signals", "scores", "validation"],
+)
+def test_unknown_fields_are_rejected(
+    model: type[SongSummary | RetrievalSignals | EvaluationScores | ValidationResult],
+    data: dict[str, object],
+) -> None:
+    """A field the model does not define is an error, not silently dropped."""
+    with pytest.raises(ValidationError) as excinfo:
+        model.model_validate(data)
+
+    assert excinfo.value.errors()[0]["type"] == "extra_forbidden"
+
+
+def test_unknown_passage_source_and_issue_code_are_rejected() -> None:
+    """Only the defined passage sources and issue codes are accepted."""
+    with pytest.raises(ValidationError):
+        LyricPassage.model_validate(
+            {"passage_id": "p1", "source": "lyrics", "text": "x"}
+        )
+    with pytest.raises(ValidationError):
+        ValidationIssue.model_validate({"code": "bogus", "message": "x"})

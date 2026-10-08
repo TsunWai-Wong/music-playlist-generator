@@ -1,8 +1,8 @@
-"""Validated input for playlist generation.
+"""Typed data that the playlist API and workflow share.
 
-``PlaylistRequest`` is the one definition of a valid request shared by the API
-and the playlist workflow. Anything that passes validation is safe to hand to
-retrieval, evaluation and composition without re-checking it.
+``PlaylistRequest`` is the one definition of a valid request. Anything that
+passes validation is safe to hand to retrieval, evaluation and composition
+without re-checking it.
 
 The limits a request must respect (song count range, text length, list sizes,
 variability range and default) are configuration, not constants. Supply the
@@ -13,7 +13,19 @@ application's ``Settings`` as the validation context::
 Mistakes a person can fix (a blank theme, too many songs, an artist both
 wanted and avoided) are reported in plain language. Malformed input, such as
 text where a number belongs, keeps Pydantic's standard message.
+
+The rest of the module holds what the workflow stages pass to each other after
+the request: ``SongCandidate`` (retrieval), ``EvaluatedCandidate``
+(evaluation), ``PlaylistTrack`` and ``FinalPlaylist`` (composition), and
+``ValidationResult`` (checking). They carry no configurable limits, so they
+are built and loaded like any Pydantic model. They also do not enforce the
+playlist rules (count, unique songs, avoided artists): those are checked later
+and reported as ``ValidationIssue``s, which needs a bad playlist to be
+representable.
 """
+
+from enum import StrEnum
+from typing import Annotated, Self
 
 from pydantic import (
     BaseModel,
@@ -25,7 +37,7 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
-from pop_can.config import Settings
+from pop_can.config import NonBlankStr, Settings
 
 
 def settings_from(info: ValidationInfo) -> Settings:
@@ -286,3 +298,238 @@ class PlaylistRequest(BaseModel):
                 {"minimum": f"{minimum:g}", "maximum": f"{maximum:g}"},
             )
         return value
+
+
+# A score is the fraction of a perfect match, so 0 to 1 is part of its definition.
+Score = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+FiniteFloat = Annotated[float, Field(allow_inf_nan=False)]
+
+
+class PassageSource(StrEnum):
+    """Where the text of a ``LyricPassage`` was taken from."""
+
+    LYRIC = "lyric"
+    DESCRIPTION = "description"
+
+
+class IssueCode(StrEnum):
+    """The hard rules a playlist can break, as machine-readable codes."""
+
+    WRONG_SONG_COUNT = "wrong_song_count"
+    DUPLICATE_SONG = "duplicate_song"
+    NOT_IN_CANDIDATE_POOL = "not_in_candidate_pool"
+    AVOIDED_ARTIST = "avoided_artist"
+    MISSING_FIELD = "missing_field"
+    ARTIST_CAP_EXCEEDED = "artist_cap_exceeded"
+
+
+class StrictModel(BaseModel):
+    """Base for the workflow's data models.
+
+    Unknown fields are errors, so a misnamed field in a model response or an
+    out-of-date JSON file fails loudly. Whitespace around text is stripped.
+    """
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class SongSummary(StrictModel):
+    """The facts about a song that are shown to people and sent to models.
+
+    Attributes:
+        song_id: The song's id in the curated catalog.
+        title: The song's title.
+        singers: Names of the singers; empty if the catalog lists none.
+        release_year: Year the song was published, if known.
+    """
+
+    song_id: int
+    title: NonBlankStr
+    singers: list[NonBlankStr] = Field(default_factory=list)
+    release_year: int | None = None
+
+
+class LyricPassage(StrictModel):
+    """A short piece of text that shows why a song matched.
+
+    Attributes:
+        passage_id: Identifier that evaluations cite as evidence; unique within
+            one candidate.
+        source: Whether the text comes from the lyrics or the description.
+        text: The plain text of the passage.
+    """
+
+    passage_id: NonBlankStr
+    source: PassageSource
+    text: NonBlankStr
+
+
+class RetrievalSignals(StrictModel):
+    """How the searches found a song.
+
+    ``None`` means that search did not return the song.
+
+    Attributes:
+        text_score: Full-text relevance score.
+        text_rank: 1-based position in the full-text results; 1 is best.
+        semantic_score: Cosine similarity from the vector search.
+        semantic_rank: 1-based position in the vector results; 1 is best.
+        fused_score: Reciprocal Rank Fusion score over both rankings.
+    """
+
+    text_score: FiniteFloat | None = None
+    text_rank: int | None = None
+    semantic_score: FiniteFloat | None = None
+    semantic_rank: int | None = None
+    fused_score: FiniteFloat | None = None
+
+
+class SongCandidate(StrictModel):
+    """A song retrieved for a request, before it is evaluated.
+
+    Attributes:
+        song: The song itself.
+        signals: How the searches found it.
+        passages: Short evidence passages; never the full lyrics.
+    """
+
+    song: SongSummary
+    signals: RetrievalSignals = Field(default_factory=RetrievalSignals)
+    passages: list[LyricPassage] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check_passage_ids_are_unique(self) -> Self:
+        """Reject two passages that share an identifier.
+
+        Returns:
+            The validated candidate.
+
+        Raises:
+            ValueError: If a passage identifier appears more than once.
+        """
+        ids = [passage.passage_id for passage in self.passages]
+        repeated = sorted(
+            {passage_id for passage_id in ids if ids.count(passage_id) > 1}
+        )
+        if repeated:
+            raise ValueError(f"Passage IDs must be unique, repeated: {repeated}")
+        return self
+
+
+class EvaluationScores(StrictModel):
+    """How well a song fits each part of a request.
+
+    A dimension the request did not ask about is ``None``, not zero.
+
+    Attributes:
+        theme: Fit to the requested theme.
+        mood: Fit to the requested moods.
+        scenario: Fit to the requested scenario.
+        artist_preference: Fit to the preferred artists.
+        overall: Overall relevance to the request.
+    """
+
+    theme: Score
+    mood: Score | None = None
+    scenario: Score | None = None
+    artist_preference: Score | None = None
+    overall: Score
+
+
+class EvaluatedCandidate(StrictModel):
+    """A candidate together with its evaluation.
+
+    Attributes:
+        candidate: The song that was evaluated.
+        scores: The evaluation scores.
+        match: Whether the song counts as a match for the request.
+        reason: A short explanation of the scores.
+        evidence_passage_ids: Passages of the candidate that support the
+            reason.
+    """
+
+    candidate: SongCandidate
+    scores: EvaluationScores
+    match: bool
+    reason: NonBlankStr
+    evidence_passage_ids: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check_evidence_exists(self) -> Self:
+        """Reject evidence that cites a passage the candidate does not have.
+
+        Returns:
+            The validated evaluated candidate.
+
+        Raises:
+            ValueError: If an evidence identifier is not one of the
+                candidate's passage identifiers.
+        """
+        known = {passage.passage_id for passage in self.candidate.passages}
+        unknown = sorted(set(self.evidence_passage_ids) - known)
+        if unknown:
+            raise ValueError(f"Evidence cites unknown passage IDs: {unknown}")
+        return self
+
+
+class PlaylistTrack(StrictModel):
+    """One song in a playlist.
+
+    Attributes:
+        song: The song.
+        scores: The evaluation scores that earned it a place.
+        explanation: Why the song fits the playlist.
+    """
+
+    song: SongSummary
+    scores: EvaluationScores
+    explanation: NonBlankStr
+
+
+class ValidationIssue(StrictModel):
+    """One broken rule found while checking a playlist.
+
+    Attributes:
+        code: Which rule was broken.
+        message: A readable description of the problem.
+        song_ids: Songs involved, if the problem concerns particular songs.
+    """
+
+    code: IssueCode
+    message: NonBlankStr
+    song_ids: list[int] = Field(default_factory=list)
+
+
+class ValidationResult(StrictModel):
+    """The outcome of checking a playlist.
+
+    Attributes:
+        issues: Every problem found; empty when the playlist passed.
+    """
+
+    issues: list[ValidationIssue] = Field(default_factory=list)
+
+    @property
+    def passed(self) -> bool:
+        """Whether no problem was found."""
+        return not self.issues
+
+
+class FinalPlaylist(StrictModel):
+    """The playlist returned to the person who asked for it.
+
+    The order of ``tracks`` is the playing order. Rules such as the song count
+    or unique songs are not enforced here; ``validation`` records whether the
+    playlist met them.
+
+    Attributes:
+        title: The playlist's title.
+        description: A short description of the playlist.
+        tracks: The songs in playing order; at least one.
+        validation: The outcome of checking the playlist.
+    """
+
+    title: NonBlankStr
+    description: NonBlankStr
+    tracks: list[PlaylistTrack] = Field(min_length=1)
+    validation: ValidationResult
