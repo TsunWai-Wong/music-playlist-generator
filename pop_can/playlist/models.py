@@ -341,12 +341,16 @@ class SongSummary(StrictModel):
         title: The song's title.
         singers: Names of the singers; empty if the catalog lists none.
         release_year: Year the song was published, if known.
+        image_url: Cover image, if any.
+        youtube_id: YouTube video id, if any.
     """
 
     song_id: int
     title: NonBlankStr
     singers: list[NonBlankStr] = Field(default_factory=list)
     release_year: int | None = None
+    image_url: str | None = None
+    youtube_id: str | None = None
 
 
 class LyricPassage(StrictModel):
