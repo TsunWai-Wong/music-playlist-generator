@@ -1,7 +1,12 @@
 services:
   db:
-    image: postgres:18
-    container_name: pop-can-db
+    # pgvector's image is the official postgres:18 plus the vector extension —
+    # same PGDATA and volume layout, so the pgdata volume attaches unchanged.
+    # The -trixie variant matters: the default pg18 tag is bookworm-based
+    # (glibc 2.36) and would downgrade the collation this database was created
+    # under (2.41), invalidating every text index.
+    image: pgvector/pgvector:pg18-trixie
+    container_name: pop-can-postgres
     restart: unless-stopped
     environment:
       POSTGRES_USER: sunnywong
@@ -17,9 +22,29 @@ services:
       timeout: 5s
       retries: 5
 
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.5.0
+    container_name: pop-can-elasticsearch
+    restart: unless-stopped
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - ES_JAVA_OPTS=-Xms1g -Xmx1g
+    ports:
+      - "9200:9200"
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+
   # One-shot batch job, not a long-running service: run it with
   #   docker compose run --rm etl [init|fetch|transform|all]
-  # The "etl" profile keeps `docker compose up -d` starting only the db.
+  # The "etl" profile keeps this out of `docker compose up -d`, which starts
+  # db and elasticsearch.
   etl:
     build: .
     container_name: pop-can-etl
@@ -37,3 +62,4 @@ services:
 
 volumes:
   pgdata:
+  es_data:

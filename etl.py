@@ -14,10 +14,11 @@ def main() -> None:
         "command",
         nargs="?",
         default="all",
-        choices=["init", "fetch", "transform", "all"],
+        choices=["init", "fetch", "transform", "embed", "all"],
         help=(
             "init: create schemas/tables; fetch: scrape new articles into raw; "
-            "transform: curate raw rows; all: fetch then transform (default)"
+            "transform: curate raw rows; embed: vectorise curated songs; "
+            "all: fetch then transform (default)"
         ),
     )
     args = parser.parse_args()
@@ -34,6 +35,10 @@ def main() -> None:
         from pop_can.etl.data_transformer import DataTransformer
 
         DataTransformer().run()
+    elif args.command == "embed":
+        from pop_can.etl.song_embedder import SongEmbedder
+
+        SongEmbedder().run()
     else:
         from pop_can.etl.pipeline import ETLPipeline
 

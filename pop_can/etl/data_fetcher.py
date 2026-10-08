@@ -2,7 +2,7 @@ import logging
 from enum import Enum
 from pathlib import Path
 
-from pop_can.etl import api_service_903, ingest_charts, ingest_songs, utils
+from pop_can.etl import api_service_903, fetch_charts, fetch_songs, utils
 from pop_can.etl.base import ETLStage
 from pop_can.etl.etl_logging import log_event
 
@@ -131,8 +131,8 @@ class DataFetcher(ETLStage):
         """
         article_type = data["response"]["article_type"]
         if article_type == ArticleType.SONG.value:
-            song = ingest_songs.parse_song(data)
-            song_row_id = ingest_songs.insert_song_to_db(
+            song = fetch_songs.parse_song(data)
+            song_row_id = fetch_songs.insert_song_to_db(
                 self.db_connection, song, batch_id
             )
             if song_row_id is None:
@@ -175,8 +175,8 @@ class DataFetcher(ETLStage):
                 )
             return True
         if article_type == ArticleType.CHINESE_CHART.value:
-            ingest_charts.insert_chart_to_db(
-                self.db_connection, ingest_charts.parse_chart(data), batch_id
+            fetch_charts.insert_chart_to_db(
+                self.db_connection, fetch_charts.parse_chart(data), batch_id
             )
             log_event(
                 logger,

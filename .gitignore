@@ -4,3 +4,4 @@ uv.lock
 .env
 logs/
 assets/article_images/
+models/
