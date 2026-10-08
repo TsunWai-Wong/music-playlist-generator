@@ -1,0 +1,21 @@
+# Application tuning for pop-can, loaded into Settings (pop_can/config.py).
+# Keys are the Settings field names. Committed to git and shared by every
+# environment; a real environment variable or .env entry of the same name
+# (upper case) overrides a key here.
+# Secrets and per-machine values (URLs, providers, models, API keys) belong in
+# .env, never in this file.
+
+elasticsearch_index = "lyrics"
+
+candidate_pool_min = 30
+candidate_pool_max = 100
+revision_limit = 1
+
+# What a playlist request may ask for.
+request_song_count_min = 1
+request_song_count_max = 50
+request_variability_min = 0.0
+request_variability_max = 1.0
+request_variability_default = 0.5
+request_text_max_length = 200
+request_list_max_items = 20

@@ -6,6 +6,7 @@ Settings are always built without the repository's real, git-ignored ``.env``.
 """
 
 import re
+import shutil
 from dataclasses import dataclass, field
 from email.message import Message
 from pathlib import Path
@@ -613,6 +614,7 @@ def test_invalid_settings_are_named_without_their_values(
     tmp_path: Path,
 ) -> None:
     """Bad configuration is one named failure, with no traceback and no secrets."""
+    shutil.copy(Path(__file__).resolve().parents[2] / "config.toml", tmp_path)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("DATABASE_URL", DATABASE_URL)
     monkeypatch.setenv("CANDIDATE_POOL_MIN", "50")
