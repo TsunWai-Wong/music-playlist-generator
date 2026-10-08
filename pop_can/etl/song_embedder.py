@@ -4,6 +4,7 @@ import logging
 from pop_can.etl.base import ETLStage
 from pop_can.etl.etl_logging import log_event
 from pop_can.search.embedder import DOCUMENT_PROMPT, Embedder, MODEL_NAME
+from pop_can.search.vector_search import to_pgvector
 
 logger = logging.getLogger("etl.embed")
 
@@ -110,7 +111,7 @@ class SongEmbedder(ETLStage):
         """Upsert one chunk of vectors, replacing any prior row for this model.
 
         pgvector accepts its literal form — ``[0.1,0.2,...]`` — so the vector
-        is passed as that string and cast on the server side.
+        is passed as that string (see :func:`to_pgvector`) and cast server-side.
         """
         with self.db_connection as conn:
             with conn.cursor() as cur:
@@ -129,7 +130,7 @@ class SongEmbedder(ETLStage):
                         (
                             song["id"],
                             MODEL_NAME,
-                            "[" + ",".join(str(float(x)) for x in vector) + "]",
+                            to_pgvector(vector),
                             song["source_sha"],
                             batch_id,
                         ),

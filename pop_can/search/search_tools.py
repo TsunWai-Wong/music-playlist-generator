@@ -39,11 +39,11 @@ class SearchTools:
     def search_song(self, query: str, num_results: int = 10) -> str:
         """Search the song corpus and return a shortlist of candidates.
 
-        Each result gives the song's id, title, artist, year, genre and the
-        opening words of its lyrics — enough to judge whether the song is
-        worth reading, not enough to answer from. Pass the ids of the songs
-        that look promising to get_lyrics, and recommend only songs whose
-        full lyrics you have read.
+        Each result gives the song's id, title, singers, year and the opening
+        words of its lyrics — enough to judge whether the song is worth
+        reading, not enough to answer from. Pass the ids of the songs that
+        look promising to get_lyrics, and recommend only songs whose full
+        lyrics you have read.
 
         Args:
             query: Natural-language description of the songs to find.
@@ -57,7 +57,7 @@ class SearchTools:
         for document in documents:
             # Collapsing the newlines keeps every hit to two lines, which is
             # both cheaper and easier for the model to scan than raw verses.
-            flat = " ".join((document.get("lyrics") or "").split())
+            flat = " ".join((document.get("lyric") or "").split())
             snippet = flat[:SNIPPET_CHARS]
             if len(flat) > SNIPPET_CHARS:
                 snippet += "…"
@@ -103,7 +103,7 @@ class SearchTools:
 
         blocks = []
         for document in documents:
-            lyrics = document.get("lyrics") or ""
+            lyrics = document.get("lyric") or ""
             if len(lyrics) > MAX_LYRICS_CHARS:
                 lyrics = lyrics[:MAX_LYRICS_CHARS] + "\n…[truncated]"
             blocks.append(f"{self._header(document)}\n{lyrics}")
@@ -121,13 +121,16 @@ class SearchTools:
         The id comes first because it is the handle get_lyrics takes; a title
         the model has to guess the id for is not much use to it.
         """
-        meta = ", ".join(
-            str(value)
-            for value in (document.get("year"), document.get("tag"))
-            if value
+        publish_time = document.get("publish_time")
+        # Postgres hands back a datetime, Elasticsearch an ISO string; both
+        # reach here because hybrid results are fused from the two.
+        year = getattr(publish_time, "year", None) or (
+            str(publish_time)[:4] if publish_time else None
         )
+        meta = ", ".join(str(value) for value in (year,) if value)
+        singers = ", ".join(document.get("singers") or [])
         header = (
-            f"[id={document.get('id')}] {document.get('title')} "
-            f"— {document.get('artist')}"
+            f"[id={document.get('id')}] {document.get('song_name')} "
+            f"— {singers}"
         )
         return f"{header} ({meta})" if meta else header

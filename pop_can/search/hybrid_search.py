@@ -1,4 +1,4 @@
-from src.monitoring import get_tracer, set_documents
+from pop_can.monitoring import get_tracer, set_documents
 
 from .text_search import TextSearch
 from .vector_search import VectorSearch
