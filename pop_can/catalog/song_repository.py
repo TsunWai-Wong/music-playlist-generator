@@ -1,4 +1,4 @@
-"""Read songs from the curated catalog as typed objects.
+"""Read songs and artists from the curated catalog as typed objects.
 
 The repository is the only place that knows the catalog's table layout. Callers
 (the workflow today, a model-facing tool later) ask for a song by id and get a
@@ -11,10 +11,15 @@ needs database access::
 
 A song id that is not in the catalog raises ``SongNotFoundError`` rather than
 returning an empty song, so a missing song cannot be mistaken for a real one.
+
+An artist name typed by a person is turned into the artist's id with
+``find_artist_id``. The match is exact, so a name that is not in the catalog
+gives ``None`` rather than a guess.
 """
 
 from datetime import datetime
 
+from psycopg.rows import dict_row
 from pydantic import BaseModel, ConfigDict
 
 from pop_can.config import NonBlankStr
@@ -45,6 +50,10 @@ SELECT s.id AS song_id,
        ) AS credits
 FROM curated.songs s
 WHERE s.id = %(song_id)s
+"""
+
+FIND_ARTIST_ID_SQL = """
+SELECT id FROM curated.artists WHERE name = %(name)s
 """
 
 
@@ -126,7 +135,7 @@ class Song(CatalogModel):
 
 
 class SongRepository:
-    """Looks songs up in the curated catalog.
+    """Looks songs and artists up in the curated catalog.
 
     Every query runs in a read-only transaction, so the repository cannot
     change the database.
@@ -161,3 +170,28 @@ class SongRepository:
         if row is None:
             raise SongNotFoundError(song_id)
         return Song.model_validate(row)
+
+    def find_artist_id(self, name: str) -> int | None:
+        """Find the id of the artist with exactly this name.
+
+        Only the whitespace around ``name`` is ignored. Case and the spacing
+        inside the name must match the catalog, so ``"kolor"`` does not find
+        ``"KOLOR"``. The catalog keeps artist names unique, so at most one
+        artist can match.
+
+        Args:
+            name: The artist's name as a person typed it.
+
+        Returns:
+            The artist's id, or ``None`` if the name is blank or no artist has
+            it. The caller decides what a miss means; nothing is guessed.
+        """
+        trimmed = name.strip()
+        if not trimmed:
+            return None
+        with self._database as conn:
+            conn.read_only = True
+            with conn.cursor(row_factory=dict_row) as cur:
+                cur.execute(FIND_ARTIST_ID_SQL, {"name": trimmed})
+                row = cur.fetchone()
+        return None if row is None else int(row["id"])
