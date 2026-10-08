@@ -88,6 +88,9 @@ class Settings(BaseSettings):
             characters.
         request_list_max_items: Most entries allowed in each request list
             (moods, preferred artists, avoid artists, avoid terms).
+        passage_max_count: Most evidence passages kept for one song, across
+            lyric and description.
+        passage_max_length: Longest evidence passage, in characters.
         phoenix_collector_endpoint: OpenTelemetry collector (Phoenix) URL.
     """
 
@@ -124,6 +127,9 @@ class Settings(BaseSettings):
     request_variability_default: float = Field(allow_inf_nan=False)
     request_text_max_length: int = Field(ge=1)
     request_list_max_items: int = Field(ge=1)
+
+    passage_max_count: int = Field(ge=1)
+    passage_max_length: int = Field(ge=1)
 
     phoenix_collector_endpoint: NonBlankStr = "http://localhost:6006"
 

@@ -11,11 +11,14 @@ import pytest
 from elasticsearch import Elasticsearch
 from pydantic import ValidationError
 
+from pop_can.playlist.models import SongCandidate
 from pop_can.search.text_search import TextSearch
 
 INDEX_NAME = "test-lyrics"
 QUERY = "a quiet song about going home"
 LYRIC = "The last bus hums beneath the rain"
+MAX_PASSAGES = 3
+MAX_PASSAGE_LENGTH = 200
 
 
 @dataclass
@@ -81,10 +84,28 @@ def make_search(hits: list[dict[str, Any]]) -> tuple[TextSearch, FakeElasticsear
     return text_search, fake
 
 
+def run_search(text_search: TextSearch, num_results: int) -> list[SongCandidate]:
+    """Search for ``QUERY`` with the passage limits these tests do not care about.
+
+    Args:
+        text_search: The search to run.
+        num_results: Most songs to return.
+
+    Returns:
+        The candidates found.
+    """
+    return text_search.search(
+        QUERY,
+        num_results=num_results,
+        max_passages=MAX_PASSAGES,
+        max_passage_length=MAX_PASSAGE_LENGTH,
+    )
+
+
 def test_hit_keeps_song_score_and_display_metadata() -> None:
     text_search, _ = make_search([make_hit()])
 
-    [candidate] = text_search.search(QUERY, num_results=5)
+    [candidate] = run_search(text_search, num_results=5)
 
     assert candidate.song.song_id == 117
     assert candidate.song.title == "Night Bus Home"
@@ -96,15 +117,14 @@ def test_hit_keeps_song_score_and_display_metadata() -> None:
     assert candidate.signals.text_rank == 1
 
 
-def test_hit_has_no_semantic_signal_and_no_passages() -> None:
+def test_hit_has_no_semantic_signal() -> None:
     text_search, _ = make_search([make_hit()])
 
-    [candidate] = text_search.search(QUERY, num_results=5)
+    [candidate] = run_search(text_search, num_results=5)
 
     assert candidate.signals.semantic_score is None
     assert candidate.signals.semantic_rank is None
     assert candidate.signals.fused_score is None
-    assert candidate.passages == []
 
 
 def test_hits_are_ranked_from_one_in_response_order_with_their_scores() -> None:
@@ -115,7 +135,7 @@ def test_hits_are_ranked_from_one_in_response_order_with_their_scores() -> None:
     ]
     text_search, _ = make_search(hits)
 
-    candidates = text_search.search(QUERY, num_results=3)
+    candidates = run_search(text_search, num_results=3)
 
     assert [c.song.song_id for c in candidates] == [30, 10, 20]
     assert [c.signals.text_rank for c in candidates] == [1, 2, 3]
@@ -125,13 +145,13 @@ def test_hits_are_ranked_from_one_in_response_order_with_their_scores() -> None:
 def test_no_hits_gives_no_candidates() -> None:
     text_search, _ = make_search([])
 
-    assert text_search.search(QUERY, num_results=5) == []
+    assert run_search(text_search, num_results=5) == []
 
 
 def test_lyrics_are_not_requested() -> None:
     text_search, fake = make_search([make_hit()])
 
-    text_search.search(QUERY, num_results=5)
+    run_search(text_search, num_results=5)
 
     [(index, body)] = fake.requests
     assert index == INDEX_NAME
@@ -141,7 +161,7 @@ def test_lyrics_are_not_requested() -> None:
 def test_lyrics_are_not_returned_even_if_elasticsearch_sends_them() -> None:
     text_search, _ = make_search([make_hit()])
 
-    [candidate] = text_search.search(QUERY, num_results=5)
+    [candidate] = run_search(text_search, num_results=5)
 
     assert LYRIC not in candidate.model_dump_json()
 
@@ -150,7 +170,7 @@ def test_missing_optional_fields_become_none_or_empty() -> None:
     source = {"id": 5, "song_name": "Bare Song"}
     text_search, _ = make_search([make_hit(source=source)])
 
-    [candidate] = text_search.search(QUERY, num_results=5)
+    [candidate] = run_search(text_search, num_results=5)
 
     assert candidate.song.singers == []
     assert candidate.song.release_year is None
@@ -170,13 +190,13 @@ def test_hit_without_an_id_or_title_is_an_error(source: dict[str, Any]) -> None:
     text_search, _ = make_search([make_hit(source=source)])
 
     with pytest.raises(ValidationError):
-        text_search.search(QUERY, num_results=5)
+        run_search(text_search, num_results=5)
 
 
 def test_query_asks_for_the_requested_number_of_results() -> None:
     text_search, fake = make_search([])
 
-    text_search.search(QUERY, num_results=7)
+    run_search(text_search, num_results=7)
 
     [(_, body)] = fake.requests
     assert body["size"] == 7
@@ -197,3 +217,4 @@ def test_text_search_still_returns_whole_documents_with_lyrics() -> None:
     assert documents[0]["lyric"] == LYRIC
     [(_, body)] = fake.requests
     assert body["_source"] == {"excludes": []}
+    assert "highlight" not in body

@@ -86,6 +86,8 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.request_variability_default == 0.5
     assert settings.request_text_max_length == 200
     assert settings.request_list_max_items == 20
+    assert settings.passage_max_count == 3
+    assert settings.passage_max_length == 200
     assert settings.phoenix_collector_endpoint == "http://localhost:6006"
 
 
@@ -109,6 +111,8 @@ def test_defaults_load_from_an_empty_environment() -> None:
         ("REQUEST_VARIABILITY_DEFAULT", "0.3", "request_variability_default", 0.3),
         ("REQUEST_TEXT_MAX_LENGTH", "80", "request_text_max_length", 80),
         ("REQUEST_LIST_MAX_ITEMS", "5", "request_list_max_items", 5),
+        ("PASSAGE_MAX_COUNT", "2", "passage_max_count", 2),
+        ("PASSAGE_MAX_LENGTH", "120", "passage_max_length", 120),
         (
             "PHOENIX_COLLECTOR_ENDPOINT",
             "http://phoenix:6006",
@@ -205,6 +209,8 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
         ({"REQUEST_SONG_COUNT_MAX": "0"}, "request_song_count_max"),
         ({"REQUEST_TEXT_MAX_LENGTH": "0"}, "request_text_max_length"),
         ({"REQUEST_LIST_MAX_ITEMS": "0"}, "request_list_max_items"),
+        ({"PASSAGE_MAX_COUNT": "0"}, "passage_max_count"),
+        ({"PASSAGE_MAX_LENGTH": "0"}, "passage_max_length"),
         ({"ELASTICSEARCH_INDEX": "   "}, "elasticsearch_index"),
         ({"APP_ENV": "staging"}, "app_env"),
         ({"EVALUATOR_PROVIDER": "unknown"}, "evaluator_provider"),

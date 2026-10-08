@@ -9,7 +9,13 @@ from elasticsearch.helpers import bulk
 
 from pop_can.db.database import Database
 from pop_can.monitoring import get_tracer, set_documents
-from pop_can.playlist.models import RetrievalSignals, SongCandidate, SongSummary
+from pop_can.playlist.models import (
+    LyricPassage,
+    PassageSource,
+    RetrievalSignals,
+    SongCandidate,
+    SongSummary,
+)
 from pop_can.search.documents import fetch_song_documents
 
 
@@ -45,7 +51,122 @@ INDEX_MAPPINGS = {
 }
 
 
-def candidate_from_hit(hit: Mapping[str, Any], rank: int) -> SongCandidate:
+HIGHLIGHT_START = "␟"
+HIGHLIGHT_END = "␞"
+
+
+def build_highlight(max_passages: int, max_length: int) -> dict[str, Any]:
+    """Build the highlight block that asks for the matching parts of a song.
+
+    The matches are wrapped in markers that cannot occur in lyrics, so
+    ``clean_passage`` can remove exactly what was asked for. Fragments are
+    sized to ``max_length``, but Elasticsearch may overshoot that a little;
+    ``clean_passage`` enforces the limit.
+
+    Args:
+        max_passages: Most fragments to ask for from each of lyric and
+            description.
+        max_length: Target length of a fragment, in characters.
+
+    Returns:
+        The ``highlight`` part of a search request.
+    """
+    fragments = {"fragment_size": max_length, "number_of_fragments": max_passages}
+    return {
+        "pre_tags": [HIGHLIGHT_START],
+        "post_tags": [HIGHLIGHT_END],
+        # The query searches the lyric and title, so the description is only
+        # highlighted if matches are allowed in a field the query did not name.
+        "require_field_match": False,
+        "fields": {"lyric": fragments, "description_text": fragments},
+    }
+
+
+def clean_passage(text: str, max_length: int) -> str:
+    """Turn a highlighted fragment into short, plain, single-line text.
+
+    Elasticsearch can return fragments longer than asked for, with the match
+    near the end. Cutting such a fragment from its start would throw the match
+    away, so a fragment that is too long keeps the stretch that ends with its
+    first match instead.
+
+    Args:
+        text: A fragment from Elasticsearch, with highlight markers and
+            line breaks.
+        max_length: Most characters the passage may have.
+
+    Returns:
+        The text without markers, with every run of whitespace replaced by one
+        space. If it is longer than ``max_length`` it is cut at the end, and
+        at the start if that is needed to keep its first match, and ends in
+        ``…``, so the result never exceeds ``max_length``. Empty if nothing
+        remains.
+    """
+    marked = " ".join(text.split())
+    plain = marked.replace(HIGHLIGHT_START, "").replace(HIGHLIGHT_END, "")
+    if len(plain) <= max_length:
+        return plain
+
+    room = max_length - 1
+    through_first_match, found, _ = marked.partition(HIGHLIGHT_END)
+    first_match_end = (
+        len(through_first_match.replace(HIGHLIGHT_START, "")) if found else 0
+    )
+    start = max(0, first_match_end - room)
+    return plain[start : start + room].strip() + "…"
+
+
+def passages_from_hit(
+    hit: Mapping[str, Any], max_passages: int, max_length: int
+) -> list[LyricPassage]:
+    """Collect the passages that show why a hit matched.
+
+    Highlighted lyric fragments come first, then highlighted description
+    fragments. Blank fragments and repeats (a chorus is highlighted each time
+    it recurs) are dropped. If nothing was highlighted, which is what happens
+    when only the title matched, the start of the description is used instead.
+
+    Args:
+        hit: A hit from the search response.
+        max_passages: Most passages to return.
+        max_length: Most characters in each passage.
+
+    Returns:
+        Up to ``max_passages`` passages with ids ``p1``, ``p2``, ..., none
+        longer than ``max_length``; empty if there is nothing to show.
+    """
+    highlight = hit.get("highlight") or {}
+    fragments = [
+        (PassageSource.LYRIC, fragment) for fragment in highlight.get("lyric", [])
+    ] + [
+        (PassageSource.DESCRIPTION, fragment)
+        for fragment in highlight.get("description_text", [])
+    ]
+
+    passages: dict[str, PassageSource] = {}
+    for source, fragment in fragments:
+        text = clean_passage(fragment, max_length)
+        if text:
+            passages.setdefault(text, source)
+
+    if not passages:
+        description = clean_passage(
+            hit["_source"].get("description_text") or "", max_length
+        )
+        if description:
+            passages[description] = PassageSource.DESCRIPTION
+
+    return [
+        LyricPassage(passage_id=f"p{number}", source=source, text=text)
+        for number, (text, source) in enumerate(
+            list(passages.items())[:max_passages], start=1
+        )
+    ]
+
+
+def candidate_from_hit(
+    hit: Mapping[str, Any], rank: int, max_passages: int, max_passage_length: int
+) -> SongCandidate:
     """Turn one Elasticsearch hit into a typed candidate.
 
     Fields are read by name, so anything else in the hit's ``_source`` (the
@@ -54,9 +175,12 @@ def candidate_from_hit(hit: Mapping[str, Any], rank: int) -> SongCandidate:
     Args:
         hit: A hit from the search response, with its ``_score`` and ``_source``.
         rank: The hit's 1-based position in the results; 1 is best.
+        max_passages: Most evidence passages to keep.
+        max_passage_length: Most characters in each passage.
 
     Returns:
-        A candidate carrying the song's summary and its full-text signals.
+        A candidate carrying the song's summary, its full-text signals and its
+        evidence passages.
 
     Raises:
         pydantic.ValidationError: If the hit has no usable song id or title.
@@ -76,6 +200,7 @@ def candidate_from_hit(hit: Mapping[str, Any], rank: int) -> SongCandidate:
             youtube_id=source.get("youtube_id"),
         ),
         signals=RetrievalSignals(text_score=hit["_score"], text_rank=rank),
+        passages=passages_from_hit(hit, max_passages, max_passage_length),
     )
 
 
@@ -122,23 +247,38 @@ class TextSearch:
         # sees a partially populated index.
         self.es_client.indices.refresh(index=self.index_name)
 
-    def search(self, query: str, num_results: int) -> list[SongCandidate]:
+    def search(
+        self,
+        query: str,
+        num_results: int,
+        max_passages: int,
+        max_passage_length: int,
+    ) -> list[SongCandidate]:
         """Full-text search over titles and lyrics, best matches first.
 
         Each candidate keeps the Elasticsearch score and its rank, so later
         stages can rank on how the song was found. Lyrics are not requested
-        from Elasticsearch and so are never returned.
+        from Elasticsearch and so are never returned; a candidate carries a
+        few short passages from the part of the song that matched instead.
 
         Args:
             query: What the songs should be about.
             num_results: Most songs to return.
+            max_passages: Most evidence passages for each song.
+            max_passage_length: Most characters in each passage.
 
         Returns:
             One candidate per hit, in the order Elasticsearch ranked them.
         """
-        hits = self._traced_hits(query, num_results, source_excludes=["lyric"])
+        hits = self._traced_hits(
+            query,
+            num_results,
+            source_excludes=["lyric"],
+            highlight=build_highlight(max_passages, max_passage_length),
+        )
         return [
-            candidate_from_hit(hit, rank) for rank, hit in enumerate(hits, start=1)
+            candidate_from_hit(hit, rank, max_passages, max_passage_length)
+            for rank, hit in enumerate(hits, start=1)
         ]
 
     def text_search(self, query: str, num_results: int = 5) -> list[dict]:
@@ -149,7 +289,9 @@ class TextSearch:
         every field, lyrics included, and drops the scores. New code should call
         ``search``.
         """
-        hits = self._traced_hits(query, num_results, source_excludes=[])
+        hits = self._traced_hits(
+            query, num_results, source_excludes=[], highlight=None
+        )
         return [hit["_source"] for hit in hits]
 
     def get_by_ids(self, ids: list[int]) -> list[dict]:
@@ -174,7 +316,11 @@ class TextSearch:
             return documents
 
     def _traced_hits(
-        self, query: str, num_results: int, source_excludes: list[str]
+        self,
+        query: str,
+        num_results: int,
+        source_excludes: list[str],
+        highlight: dict[str, Any] | None,
     ) -> list[dict[str, Any]]:
         """Run the search inside a retriever span and return the raw hits.
 
@@ -183,16 +329,20 @@ class TextSearch:
             num_results: Most hits to return.
             source_excludes: Fields Elasticsearch should leave out of each
                 hit's ``_source``.
+            highlight: The ``highlight`` part of the request, or ``None`` to
+                ask for no highlighting.
 
         Returns:
-            The hits, with their ``_score`` and ``_source``.
+            The hits, with their ``_score``, ``_source`` and any ``highlight``.
         """
         with tracer.start_as_current_span(
             "text_search", openinference_span_kind="retriever"
         ) as span:
             span.set_input(query)
             span.set_attribute("retriever.num_results", num_results)
-            hits = self._query_elasticsearch(query, num_results, source_excludes)
+            hits = self._query_elasticsearch(
+                query, num_results, source_excludes, highlight
+            )
             set_documents(
                 span,
                 [hit["_source"] for hit in hits],
@@ -201,7 +351,11 @@ class TextSearch:
             return hits
 
     def _query_elasticsearch(
-        self, query: str, num_results: int, source_excludes: list[str]
+        self,
+        query: str,
+        num_results: int,
+        source_excludes: list[str],
+        highlight: dict[str, Any] | None,
     ) -> list[dict[str, Any]]:
         """Send the full-text query to Elasticsearch.
 
@@ -209,6 +363,8 @@ class TextSearch:
             query: What the songs should be about.
             num_results: Most hits to return.
             source_excludes: Fields to leave out of each hit's ``_source``.
+            highlight: The ``highlight`` part of the request, or ``None`` to
+                leave it out.
 
         Returns:
             The raw hits, best match first.
@@ -228,6 +384,8 @@ class TextSearch:
                 }
             }
         }
+        if highlight is not None:
+            search_query["highlight"] = highlight
         response = self.es_client.search(
             index=self.index_name,
             body=search_query,

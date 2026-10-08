@@ -19,3 +19,7 @@ request_variability_max = 1.0
 request_variability_default = 0.5
 request_text_max_length = 200
 request_list_max_items = 20
+
+# What a song's evidence passages may hold.
+passage_max_count = 3
+passage_max_length = 200
