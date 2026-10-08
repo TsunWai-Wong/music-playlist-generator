@@ -17,3 +17,41 @@ dependencies = [
     "tokenizers>=0.23.1",
     "tqdm>=4.70.0",
 ]
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.0",
+    "pytest>=9.1.1",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.16.10",
+]
+
+[tool.ruff.lint]
+# Rules are pinned (not left to ruff's version-dependent defaults) so lint
+# results do not change when ruff is upgraded. E4/E7/E9/F are the pyflakes-style
+# "this is a bug" rules, B is bugbear, I sorts imports, UP flags outdated syntax.
+select = ["E4", "E7", "E9", "F", "B", "I", "UP"]
+
+[tool.mypy]
+files = ["pop_can", "etl.py", "tests"]
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+# These ship no type information, so mypy cannot follow the imports.
+[[tool.mypy.overrides]]
+module = ["onnxruntime.*", "tqdm.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# pop_can is not installed into the venv (no [build-system]), so put the repo
+# root on sys.path for a bare `pytest` as well as `python -m pytest`.
+pythonpath = ["."]
+addopts = "-ra"
+
+[tool.coverage.run]
+source = ["pop_can"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
