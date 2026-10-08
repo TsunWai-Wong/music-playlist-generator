@@ -24,5 +24,8 @@ request_list_max_items = 20
 passage_max_count = 3
 passage_max_length = 200
 
-# How strongly retrieval favours preferred artists.
+# How strongly retrieval favours preferred artists. The text boost is added to
+# an Elasticsearch score; the semantic boost is added to a cosine similarity,
+# whose values for nearby songs differ by hundredths.
 preferred_artist_boost = 5.0
+semantic_preferred_artist_boost = 0.05

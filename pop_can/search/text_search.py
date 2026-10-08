@@ -17,6 +17,7 @@ from pop_can.playlist.models import (
     SongSummary,
 )
 from pop_can.search.documents import fetch_song_documents
+from pop_can.search.utils import clean_names
 
 
 tracer = get_tracer(__name__)
@@ -112,8 +113,8 @@ def build_artist_clauses(
     Raises:
         ValueError: If there are preferred singers but no ``preferred_boost``.
     """
-    preferred = _clean_names(preferred_singers)
-    avoided = _clean_names(avoided_singers)
+    preferred = clean_names(preferred_singers)
+    avoided = clean_names(avoided_singers)
 
     clauses: dict[str, Any] = {}
     if preferred:
@@ -123,18 +124,6 @@ def build_artist_clauses(
     if avoided:
         clauses["must_not"] = {"terms": {"singers": avoided}}
     return clauses
-
-
-def _clean_names(names: list[str] | None) -> list[str]:
-    """Trim each name and drop the blank ones.
-
-    Args:
-        names: Artist names, or ``None``.
-
-    Returns:
-        The trimmed, non-blank names in their original order.
-    """
-    return [name.strip() for name in names or [] if name.strip()]
 
 
 def clean_passage(text: str, max_length: int) -> str:

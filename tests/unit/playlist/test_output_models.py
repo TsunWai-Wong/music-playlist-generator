@@ -290,7 +290,9 @@ def test_scores_outside_zero_to_one_are_rejected(value: float) -> None:
         assert excinfo.value.errors()[0]["loc"] == (field,)
 
 
-@pytest.mark.parametrize("field", ["text_score", "semantic_score", "fused_score"])
+@pytest.mark.parametrize(
+    "field", ["text_score", "semantic_score", "semantic_boost", "fused_score"]
+)
 def test_non_finite_retrieval_scores_are_rejected(field: str) -> None:
     """A retrieval score of NaN or infinity is rejected."""
     for value in (math.nan, math.inf):

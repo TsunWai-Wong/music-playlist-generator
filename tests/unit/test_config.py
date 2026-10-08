@@ -89,6 +89,7 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.passage_max_count == 3
     assert settings.passage_max_length == 200
     assert settings.preferred_artist_boost == 5.0
+    assert settings.semantic_preferred_artist_boost == 0.05
     assert settings.phoenix_collector_endpoint == "http://localhost:6006"
 
 
@@ -115,6 +116,12 @@ def test_defaults_load_from_an_empty_environment() -> None:
         ("PASSAGE_MAX_COUNT", "2", "passage_max_count", 2),
         ("PASSAGE_MAX_LENGTH", "120", "passage_max_length", 120),
         ("PREFERRED_ARTIST_BOOST", "2.5", "preferred_artist_boost", 2.5),
+        (
+            "SEMANTIC_PREFERRED_ARTIST_BOOST",
+            "0.1",
+            "semantic_preferred_artist_boost",
+            0.1,
+        ),
         (
             "PHOENIX_COLLECTOR_ENDPOINT",
             "http://phoenix:6006",
@@ -215,6 +222,14 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
         ({"PASSAGE_MAX_LENGTH": "0"}, "passage_max_length"),
         ({"PREFERRED_ARTIST_BOOST": "0"}, "preferred_artist_boost"),
         ({"PREFERRED_ARTIST_BOOST": "nan"}, "preferred_artist_boost"),
+        (
+            {"SEMANTIC_PREFERRED_ARTIST_BOOST": "0"},
+            "semantic_preferred_artist_boost",
+        ),
+        (
+            {"SEMANTIC_PREFERRED_ARTIST_BOOST": "nan"},
+            "semantic_preferred_artist_boost",
+        ),
         ({"ELASTICSEARCH_INDEX": "   "}, "elasticsearch_index"),
         ({"APP_ENV": "staging"}, "app_env"),
         ({"EVALUATOR_PROVIDER": "unknown"}, "evaluator_provider"),

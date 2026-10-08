@@ -93,6 +93,10 @@ class Settings(BaseSettings):
         passage_max_length: Longest evidence passage, in characters.
         preferred_artist_boost: Score added on top of a song's text match when
             one of its singers is a preferred artist.
+        semantic_preferred_artist_boost: Cosine similarity added, for ranking
+            only, to a song in the vector search when one of its singers is a
+            preferred artist. It is far smaller than ``preferred_artist_boost``
+            because cosine scores of nearby songs differ by hundredths.
         phoenix_collector_endpoint: OpenTelemetry collector (Phoenix) URL.
     """
 
@@ -134,6 +138,7 @@ class Settings(BaseSettings):
     passage_max_length: int = Field(ge=1)
 
     preferred_artist_boost: float = Field(gt=0, allow_inf_nan=False)
+    semantic_preferred_artist_boost: float = Field(gt=0, allow_inf_nan=False)
 
     phoenix_collector_endpoint: NonBlankStr = "http://localhost:6006"
 

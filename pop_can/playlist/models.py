@@ -376,8 +376,13 @@ class RetrievalSignals(StrictModel):
     Attributes:
         text_score: Full-text relevance score.
         text_rank: 1-based position in the full-text results; 1 is best.
-        semantic_score: Cosine similarity from the vector search.
+        semantic_score: Raw cosine similarity from the vector search, without
+            any boost.
         semantic_rank: 1-based position in the vector results; 1 is best.
+        semantic_boost: What a preferred singer added to the cosine similarity
+            to rank the song in the vector results; ``None`` if nothing was
+            added. A song can outrank one with a higher ``semantic_score``
+            only by this much.
         fused_score: Reciprocal Rank Fusion score over both rankings.
     """
 
@@ -385,6 +390,7 @@ class RetrievalSignals(StrictModel):
     text_rank: int | None = None
     semantic_score: FiniteFloat | None = None
     semantic_rank: int | None = None
+    semantic_boost: FiniteFloat | None = None
     fused_score: FiniteFloat | None = None
 
 
