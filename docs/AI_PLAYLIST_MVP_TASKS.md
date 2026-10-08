@@ -1,0 +1,674 @@
+# AI Playlist Generator MVP — 45-Minute Task Plan
+
+This plan turns the current `pop-can` data/search repository into the workflow-based AI playlist generator described in the project scope.
+
+Each task is designed as one focused session of about 45 minutes for a junior developer working with a coding agent. If a task reaches its timebox before it is complete, stop at a clean point, archive the blocker and the next concrete step, and make a follow-up task. Do not silently stretch one card into a multi-hour task.
+
+To keep the list from becoming overwhelming, work on only the next numbered card:
+
+1. Spend about 5 minutes reading the card and the named files.
+2. Give the coding agent that card only, including its archive and verification requirements.
+3. Spend about 30 minutes implementing with the agent.
+4. Reserve the last 10 minutes for verification and the evidence note.
+5. Stop after the card. Do not bundle “one more quick task” into the same change.
+
+A useful agent prompt is: `Implement PL-XXX only. Preserve unrelated and pre-existing changes. Run the card's verification, then summarize the archived artifacts and any blocker.` One card should normally become one small commit or PR, but never mix the repository owner’s pre-existing uncommitted changes into it.
+
+## What already exists
+
+The repository already provides a strong data and retrieval base:
+
+- PostgreSQL schemas for raw and curated songs, artists, credits, chart data, and 768-dimensional song embeddings.
+- An ETL flow that fetches, transforms, and embeds song data.
+- Elasticsearch full-text search using a CJK analyzer.
+- pgvector semantic search using `embeddinggemma-300m`.
+- Reciprocal Rank Fusion (RRF) hybrid search.
+- Basic song-search and lyric-reading tool wrappers.
+- OpenTelemetry/Phoenix tracing helpers.
+
+The main missing pieces are tests, stable application-facing data models, preference-aware retrieval, the evaluation/composition workflow, an API, a web page, and an evaluation/release process.
+
+There is uncommitted work in the repository as of 2026-10-07. Preserve it. Do not reset or overwrite it while starting this plan.
+
+## MVP technical choices
+
+- **Backend:** Python 3.14 and FastAPI.
+- **Frontend:** HTML/CSS plus small vanilla JavaScript files served by FastAPI. This avoids adding a separate Node build for the MVP.
+- **Data:** Keep PostgreSQL/pgvector and Elasticsearch as they are.
+- **Workflow:** Explicit Python steps: normalize, retrieve, evaluate, rank, compose, validate, and revise once.
+- **AI provider boundary:** A small provider-neutral interface with structured Pydantic output.
+- **Jev:** Treat Jev as an evaluator behind that interface. Its API contract is not present in the repository or scope, so the workflow must also run with a fake evaluator until credentials and the exact Jev contract are supplied.
+- **Harness reuse:** Reuse/adapt only the provider-neutral message, retry, fallback, and structured-output patterns from `/Users/sunnywong/sandbox_try`. Do not bring over its autonomous agent loop, memory, scheduler, browser, sandbox, or sub-agent system for the MVP.
+- **Job execution:** An in-memory background job store is enough for a single-process MVP. Durable queues and multi-worker deployment are later work.
+
+## How the whole system works
+
+```mermaid
+flowchart TB
+    subgraph DATA["1. Data preparation — run when song data changes"]
+        Source["903 song and chart source"]
+        Fetch["ETL fetch"]
+        Raw[("PostgreSQL raw tables")]
+        Transform["ETL transform"]
+        Catalog[("PostgreSQL curated song catalog")]
+        Embed["Embed song descriptions and lyrics"]
+        Vectors[("pgvector song embeddings")]
+        Index["Build or refresh text index"]
+        Elasticsearch[("Elasticsearch CJK index")]
+
+        Source --> Fetch --> Raw --> Transform --> Catalog
+        Catalog --> Embed --> Vectors
+        Catalog --> Index --> Elasticsearch
+    end
+
+    subgraph WEB["2. User and API"]
+        User["User"]
+        Browser["Playlist form and results page"]
+        CreateJob["POST /api/playlists"]
+        Poll["GET /api/playlists/{job_id}"]
+        JobStore[("In-memory job status and result")]
+        Worker["FastAPI background job"]
+
+        User --> Browser --> CreateJob --> JobStore
+        JobStore --> Worker
+        Browser --> Poll --> JobStore
+        JobStore -->|"stage, error, or final playlist"| Browser
+    end
+
+    subgraph FLOW["3. PlaylistWorkflow — one bounded workflow per request"]
+        Normalize["Validate and normalize requirements"]
+        QueryPlan["Build theme, mood, scenario, and artist queries"]
+        Retrieve["CandidateRetriever"]
+        TextSearch["Lexical and lyric search"]
+        SemanticSearch["Semantic vector search"]
+        SongRepo["Song and artist lookup"]
+        Pool["Merge, deduplicate, filter, and cap 30–100 candidates"]
+        Evaluate["Evaluate candidates in bounded batches"]
+        Scores["Structured theme, mood, scenario, and preference scores"]
+        Rank["Configurable weighted ranking"]
+        Compose["Compose title, order, and explanations"]
+        HardCheck{"Hard constraints pass?"}
+        Review["Review theme, diversity, and flow"]
+        SoftCheck{"Playlist review passes?"}
+        Revise["Revise using validation issues"]
+        Final["Final typed playlist"]
+        Failed["Safe workflow failure"]
+
+        Worker --> Normalize --> QueryPlan --> Retrieve
+        Retrieve --> TextSearch --> Elasticsearch
+        Retrieve --> SemanticSearch --> Vectors
+        Retrieve --> SongRepo --> Catalog
+        Elasticsearch --> Pool
+        Vectors --> Pool
+        Catalog --> Pool
+        Pool --> Evaluate --> Scores --> Rank --> Compose --> HardCheck
+        HardCheck -->|"yes"| Review --> SoftCheck
+        HardCheck -->|"no, retry available"| Revise
+        SoftCheck -->|"no, retry available"| Revise
+        Revise -->|"maximum one revision"| Compose
+        HardCheck -->|"no, retry used"| Failed
+        SoftCheck -->|"yes"| Final
+        SoftCheck -->|"no, retry used"| Failed
+        Final --> JobStore
+        Failed --> JobStore
+    end
+
+    subgraph AI["4. AI boundary"]
+        Gateway["Provider-neutral structured-output gateway"]
+        Model["Jev or configured hosted/local model"]
+        Gateway --> Model
+    end
+
+    Evaluate -. "uses with short lyric passages" .-> Gateway
+    Compose -. "uses candidate IDs only" .-> Gateway
+    Review -. "uses selected playlist only" .-> Gateway
+
+    Telemetry["Phoenix traces and structured logs"]
+    CreateJob -. "request and job events" .-> Telemetry
+    Retrieve -. "queries, ranks, and counts" .-> Telemetry
+    Evaluate -. "latency, retries, and token usage" .-> Telemetry
+    Compose -. "validation and revision result" .-> Telemetry
+```
+
+Read the graph from top to bottom:
+
+1. The ETL process fetches and cleans song data, then creates both the Elasticsearch text index and pgvector embeddings.
+2. The browser submits a structured playlist request. FastAPI immediately creates a job so the browser can show progress instead of waiting on one long request.
+3. The workflow normalizes the request and searches the catalog from several angles. Hybrid retrieval merges lexical, lyric, and semantic results before applying preferences and avoid rules.
+4. Only the bounded candidate pool and short relevant lyric passages go to the evaluator. Full lyrics for every candidate are not sent to an expensive model.
+5. The ranker combines retrieval signals and structured evaluation scores. The composer may only choose IDs from this evaluated pool.
+6. Code checks hard rules first; a model then reviews softer qualities such as theme fit and flow. The workflow can revise once, so it cannot loop indefinitely.
+7. The final playlist or a safe failure is saved in the job store. Browser polling displays the result, while traces and structured logs record how the workflow behaved.
+
+## What “archive” means in each task
+
+Archive the named code, tests, documentation, or small evidence report in Git or in the task/PR record. Use `docs/evidence/PL-XXX.md` when evidence needs to live in the repository. A useful evidence note contains:
+
+```text
+Task:
+What changed:
+Verification command:
+Result:
+Known limitation or follow-up:
+```
+
+Never archive API keys, `.env` files, full lyric dumps, database dumps containing lyrics, model binaries, or large generated logs. Record counts, IDs, hashes, timings, and short redacted examples instead.
+
+## Phase 0 — Make the work safe and repeatable
+
+### PL-001 — Record the starting point
+
+- **Purpose:** Protect the existing uncommitted work and give the team a shared starting point.
+- **Do:** Record the branch name, `git status --short`, `git diff --stat`, Python version, and top-level services. Note that the current changes belong to the repository owner and must not be discarded.
+- **Files to amend/create:** `docs/evidence/PL-001-baseline.md` only.
+- **Archive:** `docs/evidence/PL-001-baseline.md`; do not archive secrets or a full data dump.
+- **Verify:** Another developer can read the note and identify the branch, dirty files, runtime version, and services without running the project.
+
+### PL-002 — Write the architecture and reuse decision
+
+- **Purpose:** Prevent the project from accidentally turning into a fully autonomous agent before the workflow MVP works.
+- **Do:** Add an ADR that records the MVP choices above. List the exact `sandbox_try` provider files worth adapting and the components explicitly excluded.
+- **Files to amend/create:** `docs/adr/0001-playlist-workflow-and-harness-reuse.md`.
+- **Archive:** `docs/adr/0001-playlist-workflow-and-harness-reuse.md`.
+- **Verify:** The ADR answers “workflow or agent?”, “which frontend?”, “where does Jev fit?”, and “what is reused?” in one page.
+
+### PL-003 — Add a developer test toolchain
+
+- **Purpose:** Give every later task one fast way to catch mistakes.
+- **Do:** Add `pytest`, `pytest-cov`, `ruff`, and `mypy` as development dependencies. Add simple commands in `Makefile` or `pyproject.toml` for format check, lint, type check, and tests.
+- **Files to amend/create:** `pyproject.toml`, `Makefile`, and `tests/test_imports.py`.
+- **Archive:** Dependency and command changes plus `tests/test_imports.py`.
+- **Verify:** The documented lint and test commands run; the import test can import `pop_can` without contacting PostgreSQL, Elasticsearch, or an AI provider.
+
+### PL-004 — Create typed application settings
+
+- **Purpose:** Keep URLs, model names, limits, and secrets out of workflow code.
+- **Do:** Add a settings model for database URL, Elasticsearch URL/index, evaluator provider/model, composer provider/model, candidate limits, revision limit, and tracing endpoint. Update `.env.example` with names but no real secrets.
+- **Files to amend/create:** `pop_can/config.py`, `.env.example`, and `tests/unit/test_config.py`.
+- **Archive:** `pop_can/config.py`, settings tests, and `.env.example` changes.
+- **Verify:** Tests show defaults load, environment values override them, missing required production values produce a clear error, and secret values are not printed.
+
+### PL-005 — Standardize application logging
+
+- **Purpose:** Make one playlist request traceable across the API and workflow.
+- **Do:** Reuse the existing logging style and add a request/job ID field. Provide one setup function that can be called by the API and command-line tools.
+- **Files to amend/create:** `pop_can/monitoring/logging.py`, `pop_can/monitoring/__init__.py`, `pop_can/etl/etl_logging.py`, and `tests/unit/test_logging.py`.
+- **Archive:** Logging helper changes and a unit test that captures one structured log line.
+- **Verify:** The captured line contains event name, level, and request/job ID, and does not contain lyrics or API keys.
+
+### PL-006 — Add a safe database inventory command
+
+- **Purpose:** Learn whether the current database is usable without exposing lyric content.
+- **Do:** Add a read-only command that reports table existence, row counts, null counts for important song fields, distinct singer count, embedding coverage, and latest ETL runs.
+- **Files to amend/create:** `scripts/audit_database.py`, `tests/unit/test_audit_database.py`, and `docs/evidence/PL-006-database-audit.md`.
+- **Archive:** `scripts/audit_database.py` and `docs/evidence/PL-006-database-audit.md` with counts only.
+- **Verify:** The command exits zero against a ready database, never changes a row, and gives a clear connection error when the database is unavailable.
+
+### PL-007 — Add a local service health command
+
+- **Purpose:** Let a junior developer answer “is my environment ready?” before debugging application code.
+- **Do:** Check PostgreSQL connectivity, pgvector extension, Elasticsearch cluster/index state, embedding model files, and optional Phoenix reachability.
+- **Files to amend/create:** `scripts/check_services.py`, `tests/unit/test_check_services.py`, and `docs/evidence/PL-007-service-health.md`.
+- **Archive:** `scripts/check_services.py`, tests using mocks, and a short sample output.
+- **Verify:** Each failed dependency is named with one suggested fix; the process returns non-zero if a required service is unavailable.
+
+### PL-008 — Create a tiny retrieval smoke set
+
+- **Purpose:** Make search changes testable against stable, understandable examples.
+- **Do:** Write 8–10 theme/mood queries in Cantonese and/or the language used by the corpus. For each, record a few expected song IDs or artists after a quick human check.
+- **Files to amend/create:** `tests/fixtures/retrieval_smoke_cases.json` and `docs/evidence/PL-008-smoke-set-notes.md`.
+- **Archive:** `tests/fixtures/retrieval_smoke_cases.json` and a note explaining that it is a smoke set, not a statistically valid benchmark.
+- **Verify:** The JSON validates, every referenced song ID exists in the audited database, and no full lyrics are stored in the fixture.
+
+## Phase 1 — Turn search code into playlist retrieval capabilities
+
+### PL-009 — Model playlist input
+
+- **Purpose:** Give the API and workflow one shared definition of a valid request.
+- **Do:** Create `PlaylistRequest` with theme, song count, mood list, scenario, preferred artists, avoid artists/terms, and variability from 0 to 1. Add friendly validation messages and safe limits such as 1–50 songs.
+- **Files to amend/create:** `pop_can/playlist/__init__.py`, `pop_can/playlist/models.py`, and `tests/unit/playlist/test_request_models.py`.
+- **Archive:** `pop_can/playlist/models.py` and focused validation tests.
+- **Verify:** Tests accept the example request from the scope and reject blank themes, invalid counts, and variability outside 0–1.
+
+### PL-010 — Model candidates, scores, and playlist output
+
+- **Purpose:** Stop passing loose dictionaries between workflow stages.
+- **Do:** Add models for song summary, lyric passage, retrieval signals, evaluated candidate, playlist track, validation result, and final playlist.
+- **Files to amend/create:** `pop_can/playlist/models.py` and `tests/unit/playlist/test_output_models.py`.
+- **Archive:** Model code plus serialization tests with one small fictional example.
+- **Verify:** A final playlist round-trips through JSON without losing IDs, ordering, scores, or explanations.
+
+### PL-011 — Add `get_song` to a repository layer
+
+- **Purpose:** Retrieve complete information for one selected song without giving an AI model raw database access.
+- **Do:** Create a `SongRepository` that joins curated song and credit tables and returns one typed song by ID. Make “not found” explicit.
+- **Files to amend/create:** `pop_can/catalog/__init__.py`, `pop_can/catalog/song_repository.py`, and `tests/unit/catalog/test_song_repository.py`.
+- **Archive:** `pop_can/catalog/song_repository.py` and unit tests with a fake database cursor.
+- **Verify:** The query is parameterized, returns singers and metadata once, and a missing ID has a tested result.
+
+### PL-012 — Add artist lookup and name resolution
+
+- **Purpose:** Convert user-entered artist names into stable IDs for filters and preference scoring.
+- **Do:** Add exact normalized lookup first, followed by a small list of suggestions for near matches. Do not silently replace an ambiguous name.
+- **Files to amend/create:** `pop_can/catalog/song_repository.py` and `tests/unit/catalog/test_artist_lookup.py`.
+- **Archive:** Repository methods and tests for exact, case/spacing-normalized, missing, and ambiguous names.
+- **Verify:** A known artist resolves to one ID; ambiguous or missing inputs return clear suggestions instead of a random match.
+
+### PL-013 — Return typed text-search hits
+
+- **Purpose:** Preserve Elasticsearch scores and metadata for later ranking.
+- **Do:** Replace the application-facing loose dictionaries with `SongCandidate`/signal models while keeping a narrow compatibility wrapper if current callers need it.
+- **Files to amend/create:** `pop_can/search/text_search.py`, `pop_can/playlist/models.py`, and `tests/unit/search/test_text_search.py`.
+- **Archive:** Text-search changes and mocked Elasticsearch tests.
+- **Verify:** A test hit retains song ID, title, singers, text score, and display metadata; lyrics are not returned by default.
+
+### PL-014 — Return relevant lyric passages
+
+- **Purpose:** Evaluate a song using the matching part of its lyrics instead of sending every full lyric to the model.
+- **Do:** Add Elasticsearch highlighting for lyrics and description, strip highlight markup into safe short passages, and cap passage count and characters.
+- **Files to amend/create:** `pop_can/search/text_search.py`, `pop_can/playlist/models.py`, and `tests/unit/search/test_lyric_passages.py`.
+- **Archive:** Search query changes, passage-cleaning helper, and tests for empty/multiple highlights.
+- **Verify:** A query returns bounded plain-text passages, falls back to a short description when no highlight exists, and never exceeds the configured limit.
+
+### PL-015 — Add artist filters to text search
+
+- **Purpose:** Support preferred and avoided artists during candidate retrieval.
+- **Do:** Add optional include/exclude singer IDs or normalized names to the Elasticsearch bool query without changing unfiltered behavior.
+- **Files to amend/create:** `pop_can/search/text_search.py` and `tests/unit/search/test_text_search_filters.py`.
+- **Archive:** Search method changes and query-shape tests.
+- **Verify:** Tests show include and exclude clauses are correct, and the existing unfiltered query still works.
+
+### PL-016 — Preserve semantic-search scores and filters
+
+- **Purpose:** Let downstream ranking understand why a vector result was retrieved.
+- **Do:** Return a typed semantic signal with cosine score. Add optional artist include/exclude filtering in the SQL before the result limit.
+- **Files to amend/create:** `pop_can/search/vector_search.py`, `pop_can/playlist/models.py`, and `tests/unit/search/test_vector_search.py`.
+- **Archive:** `vector_search.py` changes and SQL-facing tests.
+- **Verify:** The SQL remains parameterized, model name remains scoped, filter behavior is tested, and an unfiltered call keeps its old result order.
+
+### PL-017 — Make hybrid fusion explainable
+
+- **Purpose:** Keep lexical rank, semantic rank, and RRF score instead of discarding how a candidate was found.
+- **Do:** Update RRF fusion to attach component ranks/scores, use a deterministic tie-breaker, and deduplicate by song ID.
+- **Files to amend/create:** `pop_can/search/hybrid_search.py`, `pop_can/playlist/models.py`, and `tests/unit/search/test_hybrid_search.py`.
+- **Archive:** Hybrid-search changes and small pure unit tests using hand-written ranked lists.
+- **Verify:** Tests calculate known RRF results, duplicate IDs appear once, ties are stable, and neither source list is mutated.
+
+### PL-018 — Add `get_similar_songs`
+
+- **Purpose:** Give the workflow an optional way to fill a thin candidate pool from a strong seed song.
+- **Do:** Read the stored embedding for a song ID and retrieve nearest neighbors, excluding the seed and any avoided artists.
+- **Files to amend/create:** `pop_can/search/vector_search.py`, `pop_can/catalog/song_repository.py`, and `tests/unit/search/test_similar_songs.py`.
+- **Archive:** Repository/search method and tests for found, missing, and unembedded seeds.
+- **Verify:** The seed never appears in its own results and a missing embedding returns a clear empty/typed outcome.
+
+### PL-019 — Build retrieval queries from a playlist request
+
+- **Purpose:** Search several useful angles instead of stuffing every requirement into one weak query.
+- **Do:** Deterministically create a small query plan: theme, theme+mood, theme+scenario, and optional preferred-artist query. Cap it at a configured number.
+- **Files to amend/create:** `pop_can/playlist/retrieval.py` and `tests/unit/playlist/test_query_plan.py`.
+- **Archive:** `pop_can/playlist/retrieval.py` query builder and table-driven tests.
+- **Verify:** The scope’s example produces predictable, non-empty, deduplicated queries and does not invent absent preferences.
+
+### PL-020 — Build and cap the candidate pool
+
+- **Purpose:** Favor recall while keeping model evaluation bounded.
+- **Do:** Run the query plan, merge by song ID, combine retrieval signals/passages, and cap the pool at a configured 30–100 candidates using a stable rule.
+- **Files to amend/create:** `pop_can/playlist/retrieval.py` and `tests/unit/playlist/test_candidate_pool.py`.
+- **Archive:** Candidate-pool builder and fake-search tests.
+- **Verify:** Overlapping searches produce one candidate per song, all signals survive, and the cap is always honored.
+
+### PL-021 — Apply avoid rules and preferred-artist boosts
+
+- **Purpose:** Respect explicit dislikes and make preferences visible without making them absolute requirements.
+- **Do:** Hard-filter avoided artists and exact prohibited terms where safe. Add a bounded preferred-artist feature; do not inject preferred songs that are unrelated to the theme.
+- **Files to amend/create:** `pop_can/playlist/retrieval.py`, `pop_can/playlist/models.py`, and `tests/unit/playlist/test_preferences.py`.
+- **Archive:** Preference-filter/scoring code and edge-case tests.
+- **Verify:** Avoided artists never survive, a preferred artist receives a visible bounded boost, and an unrelated preferred song can still rank below relevant songs.
+
+### PL-022 — Add a retrieval service integration test
+
+- **Purpose:** Prove all retrieval pieces work together before adding model cost and complexity.
+- **Do:** Wire repositories, text search, vector search, hybrid fusion, query planning, filtering, and pooling behind `CandidateRetriever`.
+- **Files to amend/create:** `pop_can/playlist/retrieval.py`, `tests/integration/test_candidate_retriever.py`, and `docs/evidence/PL-022-retrieval-integration.md`.
+- **Archive:** `tests/integration/test_candidate_retriever.py` and a redacted evidence note with IDs/scores only.
+- **Verify:** Against local services, one smoke query returns a unique, bounded pool with passages and component scores; rerunning it is stable enough to diagnose changes.
+
+## Phase 2 — Build the evaluation and playlist workflow
+
+### PL-023 — Define the model gateway contract
+
+- **Purpose:** Keep the workflow independent from Jev, Gemini, OpenAI, or a local OpenAI-compatible server.
+- **Do:** Define a small interface for structured generation with system text, user text, a Pydantic response model, model name, timeout, and usage metadata.
+- **Files to amend/create:** `pop_can/ai/__init__.py`, `pop_can/ai/base.py`, and `tests/unit/ai/test_gateway_contract.py`.
+- **Archive:** `pop_can/ai/base.py` and a contract test using a tiny fake implementation.
+- **Verify:** Workflow code can request a typed response without importing a vendor SDK.
+
+### PL-024 — Adapt the provider-neutral response types
+
+- **Purpose:** Reuse proven harness ideas without copying the full agent framework.
+- **Do:** Adapt only the needed message, response, usage, and provider protocol concepts from `/Users/sunnywong/sandbox_try/agent/providers/base.py`. Simplify them for single-turn structured workflow calls.
+- **Files to amend/create:** `pop_can/ai/types.py`, `tests/unit/ai/test_types.py`, and `docs/adr/0001-playlist-workflow-and-harness-reuse.md`.
+- **Archive:** `pop_can/ai/types.py`, tests, and an ADR note naming the source file and deliberate simplifications.
+- **Verify:** Types serialize cleanly and contain no imports from `sandbox_try` or its agent loop.
+
+### PL-025 — Add one real structured-output provider
+
+- **Purpose:** Let the MVP call the selected hosted model through the gateway.
+- **Do:** Adapt either the Gemini provider already used by this repo’s dependencies or the provider selected by the team. Support Pydantic structured output, timeouts, and usage extraction only.
+- **Files to amend/create:** `pop_can/ai/providers/__init__.py`, `pop_can/ai/providers/gemini.py` (or one selected-provider equivalent), `tests/unit/ai/test_provider.py`, `.env.example`, and `pyproject.toml` only if a missing SDK dependency is required.
+- **Archive:** One provider adapter, mocked SDK tests, and required environment variable names.
+- **Verify:** A mocked valid response becomes the requested Pydantic model; invalid structured output raises a clear typed error.
+
+### PL-026 — Add retry and fallback policy
+
+- **Purpose:** Handle temporary model failures without hiding permanent prompt/schema bugs.
+- **Do:** Adapt the small useful portion of `sandbox_try/agent/llm_service.py`: bounded retries with backoff for retryable failures and optional provider/model fallback. Keep total attempt and timeout limits explicit.
+- **Files to amend/create:** `pop_can/ai/service.py`, `pop_can/ai/errors.py`, and `tests/unit/ai/test_service.py`.
+- **Archive:** `pop_can/ai/service.py` and tests for retryable, non-retryable, fallback, and exhausted cases.
+- **Verify:** Tests prove the maximum number of calls, no retry on validation errors, and preserved usage/error details.
+
+### PL-027 — Add a fake model gateway
+
+- **Purpose:** Make almost all workflow and API tests fast, free, and deterministic.
+- **Do:** Create a configurable fake that returns queued typed responses and records requests.
+- **Files to amend/create:** `tests/fakes/__init__.py`, `tests/fakes/fake_model_gateway.py`, and `tests/unit/ai/test_fake_model_gateway.py`.
+- **Archive:** `tests/fakes/fake_model_gateway.py` and its unit tests.
+- **Verify:** A test can assert exact prompt inputs, return a typed object, and simulate timeout or malformed output without a network call.
+
+### PL-028 — Normalize structured form input
+
+- **Purpose:** Avoid spending an LLM call when the frontend already sends structured fields.
+- **Do:** Normalize whitespace, split/deduplicate artist names and moods, map the variability slider, and produce a `NormalizedPlaylistRequest` deterministically.
+- **Files to amend/create:** `pop_can/playlist/normalizer.py`, `pop_can/playlist/models.py`, and `tests/unit/playlist/test_normalizer.py`.
+- **Archive:** Normalizer code and table-driven tests.
+- **Verify:** The project-scope example normalizes exactly as documented, duplicates disappear, and empty optional fields become consistent empty values.
+
+### PL-029 — Parse a natural-language request
+
+- **Purpose:** Support the future single-text input described in the scope without changing downstream workflow types.
+- **Do:** Add a structured-output prompt that extracts the same normalized request model. Include current defaults and limits in the prompt, and keep this path separate from form normalization.
+- **Files to amend/create:** `pop_can/playlist/parser.py`, `pop_can/playlist/prompts/requirement_parser.txt`, and `tests/unit/playlist/test_parser.py`.
+- **Archive:** Parser, prompt text, and fake-gateway tests using three example sentences.
+- **Verify:** Tests correctly extract theme, moods, scenario, count, artists, avoid rules, and variability; missing details use documented defaults.
+
+### PL-030 — Define song-evaluation output and prompt
+
+- **Purpose:** Make “good match” measurable and machine-readable.
+- **Do:** Define theme, mood, scenario, artist preference, overall score, match boolean, short reason, and evidence passage IDs. Write a prompt that forbids unsupported lyric claims.
+- **Files to amend/create:** `pop_can/playlist/models.py`, `pop_can/playlist/prompts/song_evaluator.txt`, and `tests/unit/playlist/test_evaluation_models.py`.
+- **Archive:** Evaluator schema, prompt, and validation tests for score ranges and evidence references.
+- **Verify:** Invalid scores and unknown passage IDs are rejected; a valid example parses without free-form JSON handling.
+
+### PL-031 — Implement the Jev evaluator adapter
+
+- **Purpose:** Isolate the unknown/external Jev contract from the rest of the system.
+- **Do:** Implement `SongEvaluator` through the configured model gateway or documented Jev API. If the real contract is still unavailable, finish a fake-backed adapter and archive the exact missing contract fields as a blocker.
+- **Files to amend/create:** `pop_can/playlist/evaluator.py`, `tests/unit/playlist/test_evaluator.py`, and `docs/evidence/PL-031-jev-contract.md`.
+- **Archive:** `pop_can/playlist/evaluator.py`, adapter tests, and `docs/evidence/PL-031-jev-contract.md` with no credentials.
+- **Verify:** One candidate plus bounded passages returns a typed score; a timeout or invalid response becomes a controlled evaluator error, not a crash with secret-bearing output.
+
+### PL-032 — Batch and limit candidate evaluation
+
+- **Purpose:** Evaluate enough candidates without runaway requests, tokens, or payload size.
+- **Do:** Chunk candidates, cap passages and characters, collect per-batch usage, and define partial-failure behavior. Keep concurrency low/configurable.
+- **Files to amend/create:** `pop_can/playlist/evaluator.py`, `pop_can/config.py`, and `tests/unit/playlist/test_batch_evaluator.py`.
+- **Archive:** Batch evaluator code and tests with successful, partial, and total failure batches.
+- **Verify:** No batch exceeds configured candidates/characters, successful results keep input IDs, and failures are summarized with a retryable flag.
+
+### PL-033 — Add configurable score weighting
+
+- **Purpose:** Rank candidates without burying experimental weights in code.
+- **Do:** Combine evaluator dimensions and retrieval/preference features with named settings. Validate that weights are non-negative and normalize or clearly document their total.
+- **Files to amend/create:** `pop_can/playlist/ranking.py`, `pop_can/config.py`, `.env.example`, and `tests/unit/playlist/test_ranking.py`.
+- **Archive:** `pop_can/playlist/ranking.py`, settings additions, and arithmetic tests.
+- **Verify:** Hand-calculated examples match the code, tie-breaking is stable, and changing one configured weight changes only the expected ranking feature.
+
+### PL-034 — Create a deterministic composer baseline
+
+- **Purpose:** Always have a cheap fallback and a benchmark for the LLM composer.
+- **Do:** Select exactly N high-ranking songs while enforcing an artist cap and using variability to trade score for diversity. Add a simple deterministic order.
+- **Files to amend/create:** `pop_can/playlist/composer.py` and `tests/unit/playlist/test_deterministic_composer.py`.
+- **Archive:** `pop_can/playlist/composer.py` baseline strategy and tests.
+- **Verify:** It returns exactly N unique songs when enough exist, respects artist caps/avoid rules, and reports “not enough candidates” clearly.
+
+### PL-035 — Add the LLM playlist composer
+
+- **Purpose:** Improve title, description, song order, coherence, and per-song explanations.
+- **Do:** Ask the gateway to choose only from evaluated candidate IDs and return a typed playlist. Include score summaries and short passages, not full lyrics.
+- **Files to amend/create:** `pop_can/playlist/composer.py`, `pop_can/playlist/prompts/playlist_composer.txt`, and `tests/unit/playlist/test_llm_composer.py`.
+- **Archive:** LLM composer, prompt, and fake-gateway tests for valid and hallucinated IDs.
+- **Verify:** Valid output preserves the requested count and candidate IDs; unknown, duplicate, or avoided IDs are rejected before returning to the user.
+
+### PL-036 — Add deterministic hard-constraint validation
+
+- **Purpose:** Check facts in code instead of asking a model to count or remember hard rules.
+- **Do:** Validate song count, unique IDs, membership in the candidate pool, avoided artists, required fields, and artist cap.
+- **Files to amend/create:** `pop_can/playlist/validation.py`, `pop_can/playlist/models.py`, and `tests/unit/playlist/test_validation.py`.
+- **Archive:** `pop_can/playlist/validation.py` and one test per rule.
+- **Verify:** Each broken rule produces a specific machine-readable issue; a valid playlist returns no hard errors.
+
+### PL-037 — Add playlist-level model evaluation
+
+- **Purpose:** Judge softer qualities such as theme fit, mood, scenario, diversity, and flow.
+- **Do:** Define a structured playlist review with scores, pass/fail, and actionable fixes. Do not let the reviewer directly invent replacement songs.
+- **Files to amend/create:** `pop_can/playlist/reviewer.py`, `pop_can/playlist/models.py`, `pop_can/playlist/prompts/playlist_reviewer.txt`, and `tests/unit/playlist/test_reviewer.py`.
+- **Archive:** Review schema, prompt, and fake-gateway tests.
+- **Verify:** Review output references only playlist IDs, supplies fixes on failure, and validates score ranges.
+
+### PL-038 — Add one bounded revision pass
+
+- **Purpose:** Repair a weak playlist without an open-ended agent loop.
+- **Do:** If hard validation or playlist review fails, allow one configured recompose/reorder pass using the issues. Validate again and then return success or a clear failure.
+- **Files to amend/create:** `pop_can/playlist/revision.py`, `pop_can/config.py`, and `tests/unit/playlist/test_revision.py`.
+- **Archive:** Revision coordinator and tests for pass-first-time, pass-after-revision, and still-failed cases.
+- **Verify:** A test proves the composer is called at most twice and the reviewer/revision limit can never loop forever.
+
+### PL-039 — Assemble `PlaylistWorkflow`
+
+- **Purpose:** Provide one application service that implements the scope’s full sequence.
+- **Do:** Wire normalize, retrieve, evaluate, rank, compose, validate, review, and optional revise behind one method with dependency injection.
+- **Files to amend/create:** `pop_can/playlist/workflow.py`, `pop_can/playlist/__init__.py`, and `tests/unit/playlist/test_workflow.py`.
+- **Archive:** `pop_can/playlist/workflow.py` and an end-to-end unit test using fake search/model dependencies.
+- **Verify:** The test starts with the scope’s request and ends with a typed final playlist of the requested length plus explanations.
+
+### PL-040 — Trace workflow stages and usage
+
+- **Purpose:** Make retrieval quality, latency, calls, retries, and cost diagnosable.
+- **Do:** Add spans for each workflow stage and attributes for counts, duration, model, tokens, retries, and validation result. Exclude full lyrics and secrets.
+- **Files to amend/create:** `pop_can/playlist/workflow.py`, `pop_can/monitoring/tracing.py`, and `tests/unit/monitoring/test_workflow_tracing.py`.
+- **Archive:** Tracing changes and a test using an in-memory span exporter or mocked tracer.
+- **Verify:** One fake run produces a parent workflow span and child stage spans with counts/usage but no lyric text.
+
+## Phase 3 — Expose the workflow as a small web application
+
+### PL-041 — Create the FastAPI application factory
+
+- **Purpose:** Start an API without constructing heavy models during import or tests.
+- **Do:** Add an app factory with dependency wiring, lifespan setup, exception handlers, `/health/live`, and `/health/ready`.
+- **Files to amend/create:** `pop_can/api/__init__.py`, `pop_can/api/app.py`, `pop_can/api/dependencies.py`, `pyproject.toml`, and `tests/unit/api/test_health.py`.
+- **Archive:** `pop_can/api/app.py`, package files, and health endpoint tests.
+- **Verify:** The app imports without loading the embedding model; liveness returns 200; readiness reports each required dependency truthfully.
+
+### PL-042 — Define the API contract
+
+- **Purpose:** Give frontend and backend developers stable request, job, and result shapes.
+- **Do:** Define create-job, job-status, failure, and playlist-result response models and document status values.
+- **Files to amend/create:** `pop_can/api/models.py`, `docs/api.md`, and `tests/unit/api/test_openapi.py`.
+- **Archive:** `pop_can/api/models.py`, OpenAPI assertions, and one example payload in `docs/api.md`.
+- **Verify:** FastAPI’s generated OpenAPI contains all fields, enums, limits, and response codes expected by the examples.
+
+### PL-043 — Add an in-memory job store
+
+- **Purpose:** Let the browser show progress while a playlist is generated.
+- **Do:** Store job ID, status, current stage, timestamps, result, and a safe error summary behind a lock. Document that it is single-process and non-durable.
+- **Files to amend/create:** `pop_can/api/jobs.py` and `tests/unit/api/test_jobs.py`.
+- **Archive:** `pop_can/api/jobs.py` and unit tests for create, update, complete, fail, and missing ID.
+- **Verify:** State transitions are validated and two test threads cannot corrupt the same job.
+
+### PL-044 — Run playlist generation in the background
+
+- **Purpose:** Return quickly from form submission while the workflow continues.
+- **Do:** Add `POST /api/playlists` that validates input, creates a job, starts the workflow with FastAPI background execution, and updates stage/status.
+- **Files to amend/create:** `pop_can/api/routes.py`, `pop_can/api/app.py`, `pop_can/api/dependencies.py`, and `tests/unit/api/test_create_playlist.py`.
+- **Archive:** Route code and API tests using a fake workflow.
+- **Verify:** The endpoint returns `202` and a job ID, invalid input returns `422`, and a fake completion updates the stored result.
+
+### PL-045 — Add status and result endpoints
+
+- **Purpose:** Let the frontend poll safely and show useful failures.
+- **Do:** Add `GET /api/playlists/{job_id}` with pending/running/completed/failed responses and `404` for unknown IDs. Keep internal exception details out of the response.
+- **Files to amend/create:** `pop_can/api/routes.py`, `pop_can/api/models.py`, and `tests/unit/api/test_playlist_status.py`.
+- **Archive:** Route code and tests for every status.
+- **Verify:** Completed jobs return the typed playlist, failed jobs return a safe message plus request ID, and unknown jobs return `404`.
+
+### PL-046 — Build the basic playlist form
+
+- **Purpose:** Give a user the smallest usable interface early.
+- **Do:** Add a server-rendered/static page with theme, mood, scenario, song count, preferred artists, avoid, and variability fields. Use real labels and short examples.
+- **Files to amend/create:** `pop_can/web/index.html`, `pop_can/web/styles.css`, `pop_can/api/app.py`, and `docs/evidence/PL-046-form.png`.
+- **Archive:** `pop_can/web/index.html`, CSS, and a screenshot in `docs/evidence/PL-046-form.png`.
+- **Verify:** Every scope field is present, required fields are marked, labels focus their inputs, and the page works without JavaScript up to the point of submission guidance.
+
+### PL-047 — Add client-side input help
+
+- **Purpose:** Catch easy mistakes before a request reaches the server.
+- **Do:** Add accessible validation for blank theme/count bounds, explain comma-separated artists/avoid values, display the variability meaning, and keep server validation authoritative.
+- **Files to amend/create:** `pop_can/web/index.html`, `pop_can/web/styles.css`, `pop_can/web/app.js`, and `docs/evidence/PL-047-client-validation.md`.
+- **Archive:** Frontend script/CSS changes and small DOM tests if a JS test setup already exists; otherwise archive manual cases.
+- **Verify:** Keyboard-only checks can reach every field, invalid values show beside the right input, and valid data matches the API request shape.
+
+### PL-048 — Submit and poll for progress
+
+- **Purpose:** Connect the form to the background job API.
+- **Do:** Submit JSON, prevent duplicate submits, poll with a bounded interval, show the current workflow stage, and stop polling on complete/fail or after a client timeout.
+- **Files to amend/create:** `pop_can/web/app.js`, `pop_can/web/index.html`, and `docs/evidence/PL-048-progress.md`.
+- **Archive:** Frontend JavaScript and `docs/evidence/PL-048-progress.md` with tested state transitions.
+- **Verify:** Mocked API responses show pending, running, completed, failed, and network-error states without duplicate jobs or endless polling.
+
+### PL-049 — Render the final playlist
+
+- **Purpose:** Display the product promised by the scope, not raw workflow JSON.
+- **Do:** Render title, description, numbered songs, artists, artwork when available, safe YouTube links when available, and “why it fits” text. Treat all returned text as text, not HTML.
+- **Files to amend/create:** `pop_can/web/app.js`, `pop_can/web/index.html`, `pop_can/web/styles.css`, and `docs/evidence/PL-049-playlist.png`.
+- **Archive:** Rendering code/styles and a screenshot using fictional/fake data.
+- **Verify:** Exactly N tracks render in order, missing image/link fields degrade cleanly, and injected HTML in a title is displayed harmlessly as text.
+
+### PL-050 — Polish loading, error, mobile, and accessibility states
+
+- **Purpose:** Make the MVP pleasant and understandable outside the happy path.
+- **Do:** Add a visible focus state, status announcements, retry button, empty-state copy, mobile layout, reduced-motion behavior, and color contrast checks.
+- **Files to amend/create:** `pop_can/web/index.html`, `pop_can/web/styles.css`, `pop_can/web/app.js`, and `docs/evidence/PL-050-accessibility.md` plus screenshots.
+- **Archive:** CSS/HTML changes plus desktop/mobile screenshots and a short accessibility checklist.
+- **Verify:** The full flow is usable by keyboard at narrow and desktop widths, failures offer a next action, and automated accessibility scanning has no serious violations.
+
+### PL-051 — Add API-to-workflow integration tests
+
+- **Purpose:** Catch wiring mistakes between HTTP, jobs, and the real workflow service.
+- **Do:** Use real workflow orchestration with fake retrieval/evaluator/composer dependencies. Test success, not-enough-candidates, evaluator failure, and revision failure.
+- **Files to amend/create:** `tests/integration/test_playlist_api.py`, `tests/fakes/fake_retriever.py`, and any shared fixtures in `tests/conftest.py`.
+- **Archive:** `tests/integration/test_playlist_api.py`.
+- **Verify:** Tests assert response codes, job terminal states, result shape, and safe errors without calling external services.
+
+### PL-052 — Add one browser smoke test
+
+- **Purpose:** Prove a user can complete the main journey in a real browser.
+- **Do:** Add one Playwright test (or the team’s chosen browser tool) that fills the form, submits, observes progress, and sees the expected fake playlist.
+- **Files to amend/create:** `tests/e2e/test_playlist_journey.py`, `tests/e2e/conftest.py`, `pyproject.toml`, and `.gitignore` for generated browser artifacts.
+- **Archive:** Browser test, fixture server setup, and a failure screenshot configuration.
+- **Verify:** The test passes headlessly from a clean checkout and fails with a useful screenshot/trace when a required result element is removed.
+
+## Phase 4 — Evaluate, package, and hand off the MVP
+
+### PL-053 — Add app and Phoenix services to Compose
+
+- **Purpose:** Start the database, search, tracing UI, and web app consistently.
+- **Do:** Add API and optional Phoenix services, health checks, environment wiring, and dependency order. Keep ETL as a one-shot profile.
+- **Files to amend/create:** `docker-compose.yml`, `Dockerfile`, `.dockerignore`, `.env.example`, and `docs/evidence/PL-053-compose-config.md`.
+- **Archive:** Compose/Dockerfile changes and redacted `docker compose config` evidence.
+- **Verify:** `docker compose config` succeeds; required services become healthy; the API container does not contain secrets baked into its image.
+
+### PL-054 — Add one bootstrap command
+
+- **Purpose:** Replace tribal setup knowledge with one repeatable readiness path.
+- **Do:** Add a command that initializes schemas, reports whether ETL data is present, embeds missing songs, builds/refreshes the Elasticsearch index, and runs health checks. Make expensive steps explicit and resumable.
+- **Files to amend/create:** `scripts/bootstrap.py`, `Makefile`, `etl.py`, and `docs/evidence/PL-054-bootstrap.md`.
+- **Archive:** Script/Make target, help text, and a redacted successful run summary.
+- **Verify:** Running it twice is safe; the second run skips unchanged embeddings and does not duplicate songs or search documents.
+
+### PL-055 — Define the evaluation dataset format
+
+- **Purpose:** Measure playlist quality consistently instead of relying only on demos.
+- **Do:** Define JSONL records for request, optional must/should-not song IDs or artists, human notes, and language. Add 10 varied requests covering theme, mood, scenario, artist preference, avoid, and variability.
+- **Files to amend/create:** `evaluation/__init__.py`, `evaluation/models.py`, `evaluation/requests.jsonl`, and `tests/unit/evaluation/test_dataset.py`.
+- **Archive:** `evaluation/requests.jsonl`, schema/model, and validation tests. Do not include full lyrics.
+- **Verify:** All 10 records validate and collectively cover every input feature at least once.
+
+### PL-056 — Build the offline evaluation runner
+
+- **Purpose:** Compare workflow changes using repeatable metrics.
+- **Do:** Run selected requests and report exact song count, avoided-artist violations, preferred-artist inclusion, duplicate rate, artist diversity, failures, latency, calls, tokens, and estimated cost when pricing is configured.
+- **Files to amend/create:** `evaluation/run.py`, `evaluation/metrics.py`, `tests/unit/evaluation/test_metrics.py`, and `.gitignore` for generated evaluation output if needed.
+- **Archive:** `evaluation/run.py`, metric tests, and machine-readable output format.
+- **Verify:** A fake set produces hand-checkable metric values and the runner can resume/skip already completed request IDs.
+
+### PL-057 — Record the first human-reviewed baseline
+
+- **Purpose:** Establish whether the MVP is useful before tuning weights and prompts.
+- **Do:** Run the 10-request set, manually rate song relevance and playlist quality, and note obvious failure patterns. Do not tune during this task.
+- **Files to amend/create:** `evaluation/baselines/mvp-001-summary.md` and `evaluation/baselines/mvp-001-results.json`.
+- **Archive:** `evaluation/baselines/mvp-001-summary.md` plus machine-readable results containing IDs/scores, not full lyrics or secrets.
+- **Verify:** The report includes configuration/commit, completion rate, constraint violations, average human ratings, latency/cost, and the top three next improvements.
+
+### PL-058 — Add operational limits and safe failures
+
+- **Purpose:** Prevent accidental high cost, overload, or oversized model prompts.
+- **Do:** Enforce request size, song count, candidate count, passage characters, model attempts, per-stage timeout, one revision, and safe external-error messages. Add basic API rate limiting if this will be internet-accessible.
+- **Files to amend/create:** `pop_can/config.py`, `pop_can/playlist/workflow.py`, `pop_can/playlist/evaluator.py`, `pop_can/api/app.py`, `pop_can/api/routes.py`, `tests/unit/test_operational_limits.py`, and `docs/operations.md`.
+- **Archive:** Settings/code/tests and a limits table in operations docs.
+- **Verify:** One test trips each limit, no test causes an unbounded call loop, and user-facing errors contain a request ID but no secret or raw provider body.
+
+### PL-059 — Add continuous integration
+
+- **Purpose:** Run cheap quality checks on every change.
+- **Do:** Configure CI for formatting/lint, type checks, and unit tests. Keep service-heavy, model, and browser tests in a documented separate job or local command until their dependencies are stable.
+- **Files to amend/create:** `.github/workflows/ci.yml`, `pyproject.toml`, `Makefile`, and `README.md`.
+- **Archive:** CI configuration and status badge/link in the README if appropriate.
+- **Verify:** CI passes on the branch and intentionally introducing a lint or unit-test failure makes the correct job fail.
+
+### PL-060 — Expand the README into a real runbook
+
+- **Purpose:** Let a new junior developer run and understand the project without oral instructions.
+- **Do:** Document architecture, prerequisites, environment variables, startup, data audit, bootstrap/indexing, tests, web use, tracing, evaluation, common errors, and the single-process job-store limitation.
+- **Files to amend/create:** `README.md` and, if a separate diagram improves clarity, `docs/architecture.md`.
+- **Archive:** `README.md` and any small linked diagrams. Preserve useful existing logging notes.
+- **Verify:** A developer following only the README can reach a healthy API and knows which commands are expensive or require credentials.
+
+### PL-061 — Perform and archive the MVP release smoke test
+
+- **Purpose:** Confirm the deliverable works as one product, not only as isolated tests.
+- **Do:** From a clean environment, start services, run readiness/bootstrap, generate two playlists (one basic and one using optional fields), inspect traces, and run the automated suites.
+- **Files to amend/create:** `docs/evidence/PL-061-mvp-smoke.md` and two screenshots under `docs/evidence/`.
+- **Archive:** `docs/evidence/PL-061-mvp-smoke.md`, two UI screenshots, tested commit/config identifiers, timings, and any accepted limitations. Do not archive lyrics or secrets.
+- **Verify:** Both playlists have the requested number of unique songs, obey avoid rules, include explanations, render in the browser, and have traceable workflow stages; all required automated checks pass.
+
+## MVP completion line
+
+The product is an MVP when PL-001 through PL-061 are complete and the release smoke test passes. The first usable vertical slice arrives earlier, after PL-045 with fake dependencies; after PL-052 it is testable through a browser; PL-053 through PL-061 make it reproducible and measurable.
+
+At 45 minutes per card, the full plan is about 46 focused developer-hours. That is a planning estimate, not a deadline. External access problems (Jev credentials/contract, model quota, missing database contents, model download, or Docker resources) should become explicit blocker/follow-up cards rather than making one card grow indefinitely.
+
+## Deliberately deferred work
+
+Do not add these until the workflow baseline is measured:
+
+- Autonomous agent loop or model-decided search iteration.
+- Memory, user profiles, accounts, or long-term personalization.
+- Scheduler, browser-control tools, sub-agents, or shell sandbox from `sandbox_try`.
+- Spotify/Apple Music integration or playback.
+- Durable distributed job queue and multi-worker deployment.
+- A separate React/Next.js frontend.
+- Fine-tuning or training a recommendation model.
+- Large HNSW tuning work unless the measured corpus/query latency needs it.
+
+When an agent experiment is eventually started, expose the already-built `CandidateRetriever`, `SongEvaluator`, `PlaylistComposer`, and `PlaylistValidator` through a small tool registry. That experiment should compare against the archived workflow baseline rather than replace it blindly.
