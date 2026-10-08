@@ -5,3 +5,8 @@ uv.lock
 logs/
 assets/article_images/
 models/
+cache/
+.coverage
+
+
+.*_cache

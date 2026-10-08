@@ -1,0 +1,365 @@
+{
+  "schema_version": 1,
+  "purpose": "Smoke set for retrieval changes. Not a statistically valid benchmark.",
+  "corpus": {
+    "table": "curated.songs",
+    "id_column": "id",
+    "songs": 3549,
+    "checked_on": "2026-10-08"
+  },
+  "cases": [
+    {
+      "id": "leaving-the-past",
+      "query": "放下過去重新開始",
+      "kind": "theme",
+      "expected_songs": [
+        {
+          "song_id": 2864,
+          "title": "重生",
+          "singers": [
+            "吳文忻"
+          ]
+        },
+        {
+          "song_id": 981,
+          "title": "回首之後續",
+          "singers": [
+            "Christy 陳懿"
+          ]
+        },
+        {
+          "song_id": 2007,
+          "title": "片刻的青空",
+          "singers": [
+            "馮君頤 Hugo Fung"
+          ]
+        },
+        {
+          "song_id": 1261,
+          "title": "離開希望之後",
+          "singers": [
+            "寧花月"
+          ]
+        }
+      ],
+      "notes": "Letting go of the past and starting fresh; lyrics use 放下, 重新, 重生."
+    },
+    {
+      "id": "heartbreak",
+      "query": "失戀後的心碎",
+      "kind": "theme",
+      "expected_songs": [
+        {
+          "song_id": 2068,
+          "title": "悲劇女主",
+          "singers": [
+            "黃妍"
+          ]
+        },
+        {
+          "song_id": 3109,
+          "title": "直白",
+          "singers": [
+            "Candy 王家晴"
+          ]
+        },
+        {
+          "song_id": 1545,
+          "title": "解咒說明書",
+          "singers": [
+            "麗英"
+          ]
+        },
+        {
+          "song_id": 1141,
+          "title": "拯救我自己",
+          "singers": [
+            "陳慧敏"
+          ]
+        }
+      ],
+      "notes": "Paraphrase case: lyrics say 分手 and 離開 rather than 失戀 or 心碎."
+    },
+    {
+      "id": "nostalgia",
+      "query": "懷舊童年回憶",
+      "kind": "mood",
+      "expected_songs": [
+        {
+          "song_id": 3362,
+          "title": "追憶",
+          "singers": [
+            "李佳"
+          ]
+        },
+        {
+          "song_id": 1790,
+          "title": "框",
+          "singers": [
+            "極美樂團"
+          ]
+        },
+        {
+          "song_id": 1073,
+          "title": "時光厚禮",
+          "singers": [
+            "陳慧琳"
+          ]
+        },
+        {
+          "song_id": 2108,
+          "title": "向日葵還喜歡嗎？",
+          "singers": [
+            "劉肇文"
+          ]
+        }
+      ],
+      "notes": "Paraphrase case: lyrics say 童年, 從前 and 往事 rather than 懷舊."
+    },
+    {
+      "id": "perseverance",
+      "query": "勵志不放棄",
+      "kind": "mood",
+      "expected_songs": [
+        {
+          "song_id": 3278,
+          "title": "誰明白我心",
+          "singers": [
+            "PaPaBand"
+          ]
+        },
+        {
+          "song_id": 2590,
+          "title": "幸運兒",
+          "singers": [
+            "陳葦璇"
+          ]
+        },
+        {
+          "song_id": 1617,
+          "title": "巔峰樂章",
+          "singers": [
+            "何弘軒"
+          ]
+        },
+        {
+          "song_id": 1056,
+          "title": "夢想與夢",
+          "singers": [
+            "Twins"
+          ]
+        }
+      ],
+      "notes": "Dreams and not giving up; lyrics use 不放棄, 堅持, 夢想."
+    },
+    {
+      "id": "sweet-love",
+      "query": "甜蜜熱戀",
+      "kind": "mood",
+      "expected_songs": [
+        {
+          "song_id": 1833,
+          "title": "戀愛圓舞曲",
+          "singers": [
+            "Jacky Fcy 范卓賢"
+          ]
+        },
+        {
+          "song_id": 1934,
+          "title": "心動的寓言",
+          "singers": [
+            "涂毓麟"
+          ]
+        },
+        {
+          "song_id": 3116,
+          "title": "甜蜜得讓人苦惱",
+          "singers": [
+            "Dominic何浩文"
+          ]
+        },
+        {
+          "song_id": 1896,
+          "title": "Me & My Christmas Town",
+          "singers": [
+            "Me&"
+          ]
+        }
+      ],
+      "notes": "Happy, sweet romance; lyrics use 甜蜜, 幸福, 擁抱."
+    },
+    {
+      "id": "late-night-lonely",
+      "query": "深夜孤單",
+      "kind": "scenario",
+      "expected_songs": [
+        {
+          "song_id": 2105,
+          "title": "永遠的失眠（電影《贖夢》主題曲）",
+          "singers": [
+            "張家輝"
+          ]
+        },
+        {
+          "song_id": 1093,
+          "title": "日光",
+          "singers": [
+            "JC 陳詠桐"
+          ]
+        },
+        {
+          "song_id": 3430,
+          "title": "寂男",
+          "singers": [
+            "Ken Ho"
+          ]
+        },
+        {
+          "song_id": 1179,
+          "title": "孤獨星人",
+          "singers": [
+            "孔惠佳 Kylis"
+          ]
+        }
+      ],
+      "notes": "Lonely at night; lyrics use 孤單, 寂寞, 失眠, 深宵."
+    },
+    {
+      "id": "rainy-day",
+      "query": "雨天心情低落",
+      "kind": "scenario",
+      "expected_songs": [
+        {
+          "song_id": 2731,
+          "title": "雨下無晴",
+          "singers": [
+            "PhoTo Byme"
+          ]
+        },
+        {
+          "song_id": 907,
+          "title": "隱藏雨",
+          "singers": [
+            "鄧巧兒"
+          ]
+        },
+        {
+          "song_id": 2572,
+          "title": "雨點（黑雨了）",
+          "singers": [
+            "Zelos Wong 黃凱逸"
+          ]
+        },
+        {
+          "song_id": 3063,
+          "title": "雨勢有時頗大",
+          "singers": [
+            "表妹 Mona"
+          ]
+        }
+      ],
+      "notes": "Rain as the mood; lyrics use 雨, 傘, 濕."
+    },
+    {
+      "id": "graduation-farewell",
+      "query": "畢業離別",
+      "kind": "scenario",
+      "expected_songs": [
+        {
+          "song_id": 1656,
+          "title": "第一零一次再見",
+          "singers": [
+            "何榛綦 Natalie Ho"
+          ]
+        },
+        {
+          "song_id": 926,
+          "title": "再見有時",
+          "singers": [
+            "sica"
+          ]
+        },
+        {
+          "song_id": 1123,
+          "title": "青春就是無法守的規矩",
+          "singers": [
+            "Ken Ho"
+          ]
+        },
+        {
+          "song_id": 3334,
+          "title": "一生會講幾多次再見",
+          "singers": [
+            "IdG Bubbles"
+          ]
+        }
+      ],
+      "notes": "Farewell to school days or friends; lyrics use 畢業, 青春, 再見."
+    },
+    {
+      "id": "tired-at-work",
+      "query": "打工好攰想放假",
+      "kind": "mood",
+      "expected_songs": [
+        {
+          "song_id": 1845,
+          "title": "一世無休計劃",
+          "singers": [
+            "ToNick"
+          ]
+        },
+        {
+          "song_id": 2369,
+          "title": "有你萬事屋",
+          "singers": [
+            "雷同二友"
+          ]
+        },
+        {
+          "song_id": 2506,
+          "title": "公主不想努力了",
+          "singers": [
+            "陳懿 Christy"
+          ]
+        },
+        {
+          "song_id": 1874,
+          "title": "今日我係乜都唔會做",
+          "singers": [
+            "農夫"
+          ]
+        }
+      ],
+      "notes": "Colloquial Cantonese about tiring work; lyrics use 返工, 放假, 攰, 老細."
+    },
+    {
+      "id": "party-night",
+      "query": "派對狂歡",
+      "kind": "scenario",
+      "expected_songs": [
+        {
+          "song_id": 2435,
+          "title": "九龍塘的午夜",
+          "singers": [
+            "Kyork"
+          ]
+        },
+        {
+          "song_id": 2620,
+          "title": "Move",
+          "singers": [
+            "詹仕偉 Snoopy"
+          ]
+        },
+        {
+          "song_id": 1527,
+          "title": "Sweet Dream",
+          "singers": [
+            "DIFINE"
+          ]
+        }
+      ],
+      "notes": "Thin case: few party songs in the corpus; lyrics use 派對, 跳舞, 狂歡."
+    }
+  ]
+}
