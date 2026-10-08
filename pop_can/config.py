@@ -91,6 +91,8 @@ class Settings(BaseSettings):
         passage_max_count: Most evidence passages kept for one song, across
             lyric and description.
         passage_max_length: Longest evidence passage, in characters.
+        preferred_artist_boost: Score added on top of a song's text match when
+            one of its singers is a preferred artist.
         phoenix_collector_endpoint: OpenTelemetry collector (Phoenix) URL.
     """
 
@@ -130,6 +132,8 @@ class Settings(BaseSettings):
 
     passage_max_count: int = Field(ge=1)
     passage_max_length: int = Field(ge=1)
+
+    preferred_artist_boost: float = Field(gt=0, allow_inf_nan=False)
 
     phoenix_collector_endpoint: NonBlankStr = "http://localhost:6006"
 

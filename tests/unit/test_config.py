@@ -88,6 +88,7 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.request_list_max_items == 20
     assert settings.passage_max_count == 3
     assert settings.passage_max_length == 200
+    assert settings.preferred_artist_boost == 5.0
     assert settings.phoenix_collector_endpoint == "http://localhost:6006"
 
 
@@ -113,6 +114,7 @@ def test_defaults_load_from_an_empty_environment() -> None:
         ("REQUEST_LIST_MAX_ITEMS", "5", "request_list_max_items", 5),
         ("PASSAGE_MAX_COUNT", "2", "passage_max_count", 2),
         ("PASSAGE_MAX_LENGTH", "120", "passage_max_length", 120),
+        ("PREFERRED_ARTIST_BOOST", "2.5", "preferred_artist_boost", 2.5),
         (
             "PHOENIX_COLLECTOR_ENDPOINT",
             "http://phoenix:6006",
@@ -211,6 +213,8 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
         ({"REQUEST_LIST_MAX_ITEMS": "0"}, "request_list_max_items"),
         ({"PASSAGE_MAX_COUNT": "0"}, "passage_max_count"),
         ({"PASSAGE_MAX_LENGTH": "0"}, "passage_max_length"),
+        ({"PREFERRED_ARTIST_BOOST": "0"}, "preferred_artist_boost"),
+        ({"PREFERRED_ARTIST_BOOST": "nan"}, "preferred_artist_boost"),
         ({"ELASTICSEARCH_INDEX": "   "}, "elasticsearch_index"),
         ({"APP_ENV": "staging"}, "app_env"),
         ({"EVALUATOR_PROVIDER": "unknown"}, "evaluator_provider"),

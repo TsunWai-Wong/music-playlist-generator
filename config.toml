@@ -23,3 +23,6 @@ request_list_max_items = 20
 # What a song's evidence passages may hold.
 passage_max_count = 3
 passage_max_length = 200
+
+# How strongly retrieval favours preferred artists.
+preferred_artist_boost = 5.0

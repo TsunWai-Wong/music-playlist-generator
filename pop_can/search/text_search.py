@@ -82,6 +82,61 @@ def build_highlight(max_passages: int, max_length: int) -> dict[str, Any]:
     }
 
 
+def build_artist_clauses(
+    preferred_singers: list[str] | None,
+    preferred_boost: float | None,
+    avoided_singers: list[str] | None,
+) -> dict[str, Any]:
+    """Build the bool clauses that favour and exclude singers.
+
+    Singers are matched by the exact name stored in the index, case included.
+    Names are only trimmed, and blank ones dropped, so a name that differs from
+    the catalog's spelling matches nothing.
+
+    Preferred singers never narrow the results: a song by anyone else still
+    matches, and a song by a preferred singer just scores higher. Avoided
+    singers do narrow them: a song with any of them is left out.
+
+    Args:
+        preferred_singers: Singers to favour; ``None`` or empty for none.
+        preferred_boost: Score added to a song by a preferred singer. Required
+            when there are preferred singers, and ignored otherwise.
+        avoided_singers: Singers whose songs are left out; ``None`` or empty
+            for none.
+
+    Returns:
+        Clauses to merge into the ``bool`` query next to ``must``: ``should``
+        for preferred singers and ``must_not`` for avoided ones. Only the ones
+        that apply are present, so it is empty when there is nothing to do.
+
+    Raises:
+        ValueError: If there are preferred singers but no ``preferred_boost``.
+    """
+    preferred = _clean_names(preferred_singers)
+    avoided = _clean_names(avoided_singers)
+
+    clauses: dict[str, Any] = {}
+    if preferred:
+        if preferred_boost is None:
+            raise ValueError("preferred_boost is required with preferred_singers.")
+        clauses["should"] = {"terms": {"singers": preferred, "boost": preferred_boost}}
+    if avoided:
+        clauses["must_not"] = {"terms": {"singers": avoided}}
+    return clauses
+
+
+def _clean_names(names: list[str] | None) -> list[str]:
+    """Trim each name and drop the blank ones.
+
+    Args:
+        names: Artist names, or ``None``.
+
+    Returns:
+        The trimmed, non-blank names in their original order.
+    """
+    return [name.strip() for name in names or [] if name.strip()]
+
+
 def clean_passage(text: str, max_length: int) -> str:
     """Turn a highlighted fragment into short, plain, single-line text.
 
@@ -253,6 +308,9 @@ class TextSearch:
         num_results: int,
         max_passages: int,
         max_passage_length: int,
+        preferred_singers: list[str] | None = None,
+        preferred_boost: float | None = None,
+        avoided_singers: list[str] | None = None,
     ) -> list[SongCandidate]:
         """Full-text search over titles and lyrics, best matches first.
 
@@ -261,20 +319,37 @@ class TextSearch:
         from Elasticsearch and so are never returned; a candidate carries a
         few short passages from the part of the song that matched instead.
 
+        Singers are matched by their exact catalog name (see
+        ``build_artist_clauses``). Preferred singers only raise the score of
+        their songs, so songs by other singers can still be returned, and the
+        ``text_score`` of a preferred singer's song includes that boost.
+        Avoided singers remove their songs from the results.
+
         Args:
             query: What the songs should be about.
             num_results: Most songs to return.
             max_passages: Most evidence passages for each song.
             max_passage_length: Most characters in each passage.
+            preferred_singers: Singers whose songs should rank higher.
+            preferred_boost: Score added to a song by a preferred singer;
+                required when ``preferred_singers`` is given.
+            avoided_singers: Singers whose songs must not be returned.
 
         Returns:
             One candidate per hit, in the order Elasticsearch ranked them.
+
+        Raises:
+            ValueError: If ``preferred_singers`` is given without
+                ``preferred_boost``.
         """
         hits = self._traced_hits(
             query,
             num_results,
             source_excludes=["lyric"],
             highlight=build_highlight(max_passages, max_passage_length),
+            preferred_singers=preferred_singers,
+            preferred_boost=preferred_boost,
+            avoided_singers=avoided_singers,
         )
         return [
             candidate_from_hit(hit, rank, max_passages, max_passage_length)
@@ -321,6 +396,9 @@ class TextSearch:
         num_results: int,
         source_excludes: list[str],
         highlight: dict[str, Any] | None,
+        preferred_singers: list[str] | None = None,
+        preferred_boost: float | None = None,
+        avoided_singers: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Run the search inside a retriever span and return the raw hits.
 
@@ -331,6 +409,9 @@ class TextSearch:
                 hit's ``_source``.
             highlight: The ``highlight`` part of the request, or ``None`` to
                 ask for no highlighting.
+            preferred_singers: Singers whose songs should rank higher.
+            preferred_boost: Score added to a song by a preferred singer.
+            avoided_singers: Singers whose songs must not be returned.
 
         Returns:
             The hits, with their ``_score``, ``_source`` and any ``highlight``.
@@ -341,7 +422,13 @@ class TextSearch:
             span.set_input(query)
             span.set_attribute("retriever.num_results", num_results)
             hits = self._query_elasticsearch(
-                query, num_results, source_excludes, highlight
+                query,
+                num_results,
+                source_excludes,
+                highlight,
+                preferred_singers,
+                preferred_boost,
+                avoided_singers,
             )
             set_documents(
                 span,
@@ -356,6 +443,9 @@ class TextSearch:
         num_results: int,
         source_excludes: list[str],
         highlight: dict[str, Any] | None,
+        preferred_singers: list[str] | None = None,
+        preferred_boost: float | None = None,
+        avoided_singers: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Send the full-text query to Elasticsearch.
 
@@ -365,6 +455,9 @@ class TextSearch:
             source_excludes: Fields to leave out of each hit's ``_source``.
             highlight: The ``highlight`` part of the request, or ``None`` to
                 leave it out.
+            preferred_singers: Singers whose songs should rank higher.
+            preferred_boost: Score added to a song by a preferred singer.
+            avoided_singers: Singers whose songs must not be returned.
 
         Returns:
             The raw hits, best match first.
@@ -381,6 +474,9 @@ class TextSearch:
                             "type": "best_fields"
                         }
                     },
+                    **build_artist_clauses(
+                        preferred_singers, preferred_boost, avoided_singers
+                    ),
                 }
             }
         }
