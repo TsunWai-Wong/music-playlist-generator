@@ -63,6 +63,17 @@ Until Jev's verified contract is available, the system will use a deterministic 
 | `agent/agent.py` | Exclude | Do not adopt the autonomous tool-call loop, session history, pause/resume flow, or model-controlled termination for the MVP. |
 | Memory, middleware, scheduler, browser, command sandbox, and sub-agents | Exclude | These systems do not improve the first playlist workflow and add unrelated state, policy, and test surfaces. |
 
+### Provider-neutral types (PL-023)
+
+The source is `agent/providers/base.py`. The adapted form is `pop_can/agent/models.py`, which imports only Pydantic and the standard library. The deliberate simplifications for single-turn structured calls are:
+
+- `Provider.chat(messages, system, tools, text_format, model)` becomes `ModelGateway.generate(system, prompt, response_model, *, model, timeout)`: one prompt string instead of message history, no tools, a required response model, and `model` and `timeout` per call instead of per adapter.
+- `ChatResponse` becomes `StructuredResponse[T]` with only `output`, `model`, and `usage`. The `text`, `tool_calls`, and `parsed: Any` fields are dropped, as is `raw`, the untouched vendor response, which would tie callers to a vendor SDK.
+- `Usage` keeps its three counts but they are required and non-negative. A provider that reports nothing returns `usage=None`.
+- `Message`, `ToolCall`, `ToolResult`, `Attachment`, and `UnsupportedFile` are not adapted, because a single-turn call has no history, tools, or attachments.
+- `DEFAULT_TIMEOUT` is not adapted. The caller passes the timeout on every call, taken from configuration.
+- Typed provider errors are not part of this step; they arrive with the retry and fallback policy.
+
 ## Consequences
 
 ### Benefits
