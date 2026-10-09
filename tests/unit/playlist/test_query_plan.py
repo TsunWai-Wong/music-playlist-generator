@@ -192,7 +192,7 @@ def test_absent_artists_are_not_invented(settings: Settings) -> None:
 
 
 def test_avoid_rules_never_reach_the_query_text(settings: Settings) -> None:
-    """Avoided artists and terms are PL-021's job, not part of any search."""
+    """Avoided artists and terms are never put into a query's text."""
     request = request_with(
         settings,
         mood=["hopeful"],
