@@ -20,6 +20,8 @@ from pop_can.playlist.models import (
     LyricPassage,
     PassageSource,
     PlaylistTrack,
+    QueryHit,
+    QueryKind,
     RetrievalSignals,
     SongCandidate,
     SongSummary,
@@ -213,6 +215,67 @@ def test_candidate_round_trips_with_missing_signals() -> None:
         PassageSource.LYRIC,
         PassageSource.DESCRIPTION,
     ]
+
+
+def make_pooled_candidate() -> SongCandidate:
+    """Build a candidate that two queries found, as the candidate pool does.
+
+    Returns:
+        A candidate with a hit for each query and the sum of their scores.
+    """
+    candidate = make_candidate()
+    candidate.hits = [
+        QueryHit(
+            kind=QueryKind.THEME,
+            signals=RetrievalSignals(text_score=7.25, text_rank=2, fused_score=0.0161),
+        ),
+        QueryHit(
+            kind=QueryKind.THEME_MOOD,
+            signals=RetrievalSignals(
+                semantic_score=0.82, semantic_rank=1, fused_score=0.0164
+            ),
+        ),
+    ]
+    candidate.pool_score = 0.0325
+    return candidate
+
+
+def test_a_candidate_from_a_search_has_no_hits_or_pool_score() -> None:
+    """Hits and the pool score belong to pooled candidates only."""
+    candidate = make_candidate()
+
+    assert candidate.hits == []
+    assert candidate.pool_score is None
+
+
+def test_pooled_candidate_round_trips_with_each_querys_signals() -> None:
+    """Both hits, their kinds and the pool score survive JSON."""
+    candidate = make_pooled_candidate()
+
+    restored = SongCandidate.model_validate_json(candidate.model_dump_json())
+
+    assert restored == candidate
+    assert [hit.kind for hit in restored.hits] == [
+        QueryKind.THEME,
+        QueryKind.THEME_MOOD,
+    ]
+    assert restored.hits[1].signals.semantic_rank == 1
+    assert restored.pool_score == 0.0325
+
+
+def test_hit_kinds_must_be_unique_within_a_candidate() -> None:
+    """Two hits from the same kind of query are rejected, naming the kind."""
+    hit = QueryHit(kind=QueryKind.THEME, signals=RetrievalSignals(text_rank=1))
+
+    with pytest.raises(ValidationError, match=r"repeated: \['theme'\]"):
+        SongCandidate(song=make_candidate().song, hits=[hit, hit])
+
+
+@pytest.mark.parametrize("value", [math.nan, math.inf])
+def test_non_finite_pool_score_is_rejected(value: float) -> None:
+    """A pool score of NaN or infinity is rejected."""
+    with pytest.raises(ValidationError):
+        SongCandidate(song=make_candidate().song, pool_score=value)
 
 
 def test_evaluated_candidate_round_trips_with_its_evidence() -> None:

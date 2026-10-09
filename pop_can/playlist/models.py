@@ -429,18 +429,44 @@ class RetrievalSignals(StrictModel):
     fused_score: FiniteFloat | None = None
 
 
+class QueryHit(StrictModel):
+    """How one retrieval query found a song.
+
+    Attributes:
+        kind: Which query found the song.
+        signals: What that query's searches reported for the song.
+    """
+
+    kind: QueryKind
+    signals: RetrievalSignals
+
+
 class SongCandidate(StrictModel):
     """A song retrieved for a request, before it is evaluated.
+
+    A candidate straight from a search has no ``hits`` and no ``pool_score``.
+    In the candidate pool, a song several queries found is one candidate: its
+    ``hits`` hold what each query reported and its ``pool_score`` adds them up.
+    Its ``signals`` are then those of its best hit, the one with the highest
+    ``fused_score``, with the earlier query winning a tie.
 
     Attributes:
         song: The song itself.
         signals: How the searches found it.
         passages: Short evidence passages; never the full lyrics.
+        hits: How each query found the song, in query order; at most one per
+            kind. Empty unless the candidate comes from the pool.
+        pool_score: The sum of the hits' ``fused_score``, which is Reciprocal
+            Rank Fusion over every ranking that found the song; a hit without
+            a ``fused_score`` adds nothing. ``None`` unless the candidate comes
+            from the pool.
     """
 
     song: SongSummary
     signals: RetrievalSignals = Field(default_factory=RetrievalSignals)
     passages: list[LyricPassage] = Field(default_factory=list)
+    hits: list[QueryHit] = Field(default_factory=list)
+    pool_score: FiniteFloat | None = None
 
     @model_validator(mode="after")
     def check_passage_ids_are_unique(self) -> Self:
@@ -458,6 +484,22 @@ class SongCandidate(StrictModel):
         )
         if repeated:
             raise ValueError(f"Passage IDs must be unique, repeated: {repeated}")
+        return self
+
+    @model_validator(mode="after")
+    def check_hit_kinds_are_unique(self) -> Self:
+        """Reject two hits from the same kind of query.
+
+        Returns:
+            The validated candidate.
+
+        Raises:
+            ValueError: If a kind of query appears in more than one hit.
+        """
+        kinds = [hit.kind for hit in self.hits]
+        repeated = sorted({kind.value for kind in kinds if kinds.count(kind) > 1})
+        if repeated:
+            raise ValueError(f"Hit kinds must be unique, repeated: {repeated}")
         return self
 
 

@@ -7,6 +7,10 @@
 
 elasticsearch_index = "lyrics"
 
+# Size of the candidate pool handed to evaluation. Retrieval keeps at most
+# candidate_pool_max songs, and each search fetches that many; a pool smaller
+# than candidate_pool_min counts as thin. The minimum may not exceed the maximum,
+# so lower both to try a small pool.
 candidate_pool_min = 30
 candidate_pool_max = 100
 revision_limit = 1

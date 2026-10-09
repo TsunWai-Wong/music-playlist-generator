@@ -1,4 +1,4 @@
-"""Turn a playlist request into the searches that retrieve its candidates.
+"""Turn a playlist request into a bounded pool of candidate songs.
 
 One query holding every requirement is a weak search, so the request is
 searched from a few angles instead: its theme alone, the theme with its moods,
@@ -8,9 +8,31 @@ left out rather than invented.
 
 Preferred artists do not change what is searched for. Each query carries them
 so that the search can lift their songs (a boost, never a filter).
+
+``build_candidate_pool`` runs the queries and ``merge_query_results`` merges
+what they find by song id into the pool that evaluation works from. A song that
+several queries found is one candidate that keeps what each query reported, and
+the pool is cut to a configured size by a rule that does not depend on the
+order in which results arrive. ``docs/CANDIDATE_POOL_EXAMPLE.md`` walks through
+an example.
 """
 
-from pop_can.playlist.models import PlaylistRequest, QueryKind, RetrievalQuery
+from collections.abc import Sequence
+from itertools import zip_longest
+
+from pop_can.config import Settings
+from pop_can.playlist.models import (
+    LyricPassage,
+    PassageSource,
+    PlaylistRequest,
+    QueryHit,
+    QueryKind,
+    RetrievalQuery,
+    SongCandidate,
+)
+from pop_can.search.hybrid_search import HybridSearch
+
+QueryResult = tuple[RetrievalQuery, Sequence[SongCandidate]]
 
 
 def join_words(*parts: str) -> str:
@@ -69,3 +91,162 @@ def build_query_plan(
             ),
         )
     return list(plan.values())[:max_queries]
+
+
+def hit_score(hit: QueryHit) -> float:
+    """Return how much a hit adds to a song's pool score.
+
+    Args:
+        hit: How one query found a song.
+
+    Returns:
+        The hit's ``fused_score``, or 0 if it has none.
+    """
+    return hit.signals.fused_score or 0.0
+
+
+def merge_passages(
+    passage_lists: Sequence[Sequence[LyricPassage]], max_passages: int
+) -> list[LyricPassage]:
+    """Merge the passages that different queries found for one song.
+
+    Passages are taken one list at a time, each list's first passage and then
+    each list's second, so that no query's evidence is crowded out by another's
+    when the limit is reached. A passage whose text was already taken is
+    skipped. Every search numbers its own passages ``p1``, ``p2``, ..., so the
+    kept ones are numbered again.
+
+    Args:
+        passage_lists: The passages each query found, in query order.
+        max_passages: Most passages to keep.
+
+    Returns:
+        New passages numbered ``p1``, ``p2``, ... in the order they were taken.
+    """
+    taken: dict[str, PassageSource] = {}
+    for round_of_passages in zip_longest(*passage_lists):
+        for passage in round_of_passages:
+            if passage is not None and len(taken) < max_passages:
+                taken.setdefault(passage.text, passage.source)
+    return [
+        LyricPassage(passage_id=f"p{number}", source=source, text=text)
+        for number, (text, source) in enumerate(taken.items(), start=1)
+    ]
+
+
+def pool_song(
+    found: Sequence[tuple[QueryKind, SongCandidate]], max_passages: int
+) -> SongCandidate:
+    """Combine what the queries that found one song reported about it.
+
+    Args:
+        found: The song's candidate from each query that found it, in query
+            order and with the kind of that query.
+        max_passages: Most passages to keep.
+
+    Returns:
+        A new candidate with a hit per query, the sum of their fused scores as
+        its pool score, the signals of its best hit (the earlier query wins a
+        tie) and the merged passages. The song comes from the first query that
+        found it. Nothing is shared with ``found``.
+    """
+    hits = [
+        QueryHit(kind=kind, signals=candidate.signals.model_copy())
+        for kind, candidate in found
+    ]
+    best = max(hits, key=hit_score)
+    return SongCandidate(
+        song=found[0][1].song.model_copy(deep=True),
+        signals=best.signals.model_copy(),
+        passages=merge_passages(
+            [candidate.passages for _, candidate in found], max_passages
+        ),
+        hits=hits,
+        pool_score=sum(hit_score(hit) for hit in hits),
+    )
+
+
+def merge_query_results(
+    results: Sequence[QueryResult], pool_max: int, max_passages: int
+) -> list[SongCandidate]:
+    """Merge the results of the planned queries into one capped pool.
+
+    A song is one candidate however many queries found it (see ``pool_song``);
+    a song repeated within one query's results counts once, at its first
+    place. The pool is ordered by pool score, best first, with equal scores
+    ordered by song id, and cut to ``pool_max``. It is never padded: if fewer
+    songs were found, fewer are returned.
+
+    Args:
+        results: Each query with the candidates its search returned, in plan
+            order.
+        pool_max: Most candidates to return; at least 1.
+        max_passages: Most passages to keep for each song.
+
+    Returns:
+        The pooled candidates. The inputs are not changed.
+
+    Raises:
+        ValueError: If ``pool_max`` is less than 1.
+    """
+    if pool_max < 1:
+        raise ValueError(f"pool_max must be at least 1, got {pool_max}")
+
+    found_by_song: dict[int, list[tuple[QueryKind, SongCandidate]]] = {}
+    for query, candidates in results:
+        seen: set[int] = set()
+        for candidate in candidates:
+            song_id = candidate.song.song_id
+            if song_id not in seen:
+                seen.add(song_id)
+                found_by_song.setdefault(song_id, []).append((query.kind, candidate))
+
+    pool = [pool_song(found, max_passages) for found in found_by_song.values()]
+    pool.sort(
+        key=lambda candidate: (-(candidate.pool_score or 0.0), candidate.song.song_id)
+    )
+    return pool[:pool_max]
+
+
+def build_candidate_pool(
+    request: PlaylistRequest, searcher: HybridSearch, settings: Settings
+) -> list[SongCandidate]:
+    """Retrieve the candidate songs for a request.
+
+    Plans the queries (see ``build_query_plan``) and runs them one after the
+    other. Each search fetches up to ``candidate_pool_max`` songs, so one query
+    alone could fill the pool, and the results are merged by
+    ``merge_query_results``. The preferred artists of each query lift their
+    songs, and the artists to avoid are left out of every search. A pool
+    shorter than ``candidate_pool_min`` is returned as it is; judging it thin is
+    left to the caller.
+
+    Args:
+        request: The validated playlist request.
+        searcher: The hybrid search to run each query on.
+        settings: Settings that supply the query, pool, passage and boost limits.
+
+    Returns:
+        At most ``candidate_pool_max`` candidates, best pool score first.
+    """
+    plan = build_query_plan(request, settings.query_plan_max_count)
+    results = [
+        (
+            query,
+            searcher.search(
+                query.text,
+                num_results=settings.candidate_pool_max,
+                pool_size=settings.candidate_pool_max,
+                max_passages=settings.passage_max_count,
+                max_passage_length=settings.passage_max_length,
+                preferred_singers=query.preferred_artists or None,
+                text_preferred_boost=settings.preferred_artist_boost,
+                semantic_preferred_boost=settings.semantic_preferred_artist_boost,
+                avoided_singers=request.avoid_artists or None,
+            ),
+        )
+        for query in plan
+    ]
+    return merge_query_results(
+        results, settings.candidate_pool_max, settings.passage_max_count
+    )
