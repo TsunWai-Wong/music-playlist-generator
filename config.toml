@@ -1,0 +1,43 @@
+# Application tuning for pop-can, loaded into Settings (pop_can/config.py).
+# Keys are the Settings field names. Committed to git and shared by every
+# environment; a real environment variable or .env entry of the same name
+# (upper case) overrides a key here.
+# Secrets and per-machine values (URLs, providers, models, API keys) belong in
+# .env, never in this file.
+
+elasticsearch_index = "lyrics"
+
+# Size of the candidate pool handed to evaluation. Retrieval keeps at most
+# candidate_pool_max songs, and each search fetches that many; a pool smaller
+# than candidate_pool_min counts as thin. The minimum may not exceed the maximum,
+# so lower both to try a small pool.
+candidate_pool_min = 30
+candidate_pool_max = 100
+revision_limit = 1
+
+# What a playlist request may ask for.
+request_song_count_min = 1
+request_song_count_max = 50
+request_variability_min = 0.0
+request_variability_max = 1.0
+request_variability_default = 0.5
+request_text_max_length = 200
+request_list_max_items = 20
+
+# What a song's evidence passages may hold.
+passage_max_count = 3
+passage_max_length = 200
+
+# How strongly retrieval favours preferred artists. The text boost is added to
+# an Elasticsearch score; the semantic boost is added to a cosine similarity,
+# whose values for nearby songs differ by hundredths.
+preferred_artist_boost = 5.0
+semantic_preferred_artist_boost = 0.05
+
+# How hybrid retrieval merges the full-text and semantic rankings. 60 is the
+# constant from the original Reciprocal Rank Fusion paper.
+rrf_k = 60
+
+# Most search queries built from one playlist request: the theme alone, with the
+# mood, and with the scenario.
+query_plan_max_count = 3

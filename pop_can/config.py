@@ -1,4 +1,4 @@
-"""Typed application settings, loaded from the environment and an optional .env file.
+"""Typed application settings from the environment, ``.env`` and ``config.toml``.
 
 Build one ``Settings`` at startup and pass it to the components that need it.
 There is deliberately no module-level instance: configuration is injected, so
@@ -9,7 +9,12 @@ from enum import StrEnum
 from typing import Annotated, Self
 
 from pydantic import Field, SecretStr, StringConstraints, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import (
+    BaseSettings,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+    TomlConfigSettingsSource,
+)
 
 NonBlankStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -36,18 +41,27 @@ class ModelProvider(StrEnum):
 class Settings(BaseSettings):
     """Application settings.
 
-    Each field is read from the environment variable of the same name in upper
-    case (``database_url`` from ``DATABASE_URL``). Real environment variables
-    take precedence over values in ``.env``, and blank values are treated as
-    unset so that a copy of ``.env.example`` loads with its defaults.
+    Values come from two kinds of file. ``.env`` (git-ignored, documented in
+    ``.env.example``) holds secrets and values that differ between machines:
+    URLs, providers, models, API keys. ``config.toml`` (committed) holds the
+    application's tuning: limits, pool sizes and request bounds, with the key
+    named after the field. A field belongs to exactly one of the two files.
+
+    Each field can also be set from the environment variable of the same name
+    in upper case (``database_url`` from ``DATABASE_URL``). From highest to
+    lowest priority the sources are: arguments to ``Settings(...)``, real
+    environment variables, ``.env``, ``config.toml``. Blank environment values
+    are treated as unset so that a copy of ``.env.example`` loads cleanly.
 
     Secrets are ``SecretStr``: they are masked in ``repr``, ``str`` and
     serialisation, and validation errors never echo input values. Call
     ``get_secret_value()`` at the point of use.
 
-    Outside production every field has a usable default. With
-    ``APP_ENV=production`` the values listed in ``check_production_requirements``
-    must be supplied explicitly.
+    The fields set in ``config.toml`` have no default in code, so a missing or
+    incomplete file is an error that names the missing settings. Every other
+    field has a usable default outside production. With ``APP_ENV=production``
+    the values listed in ``check_production_requirements`` must be supplied
+    explicitly.
 
     Attributes:
         app_env: Deployment environment; enables the production checks.
@@ -65,6 +79,30 @@ class Settings(BaseSettings):
         candidate_pool_min: Smallest candidate pool worth evaluating.
         candidate_pool_max: Largest candidate pool sent to evaluation.
         revision_limit: Revision passes allowed after a failed validation.
+        request_song_count_min: Fewest songs a playlist request may ask for.
+        request_song_count_max: Most songs a playlist request may ask for.
+        request_variability_min: Lowest variability a request may ask for.
+        request_variability_max: Highest variability a request may ask for.
+        request_variability_default: Variability used when a request omits it.
+        request_text_max_length: Longest theme, scenario or list entry, in
+            characters.
+        request_list_max_items: Most entries allowed in each request list
+            (moods, preferred artists, avoid artists, avoid terms).
+        passage_max_count: Most evidence passages kept for one song, across
+            lyric and description.
+        passage_max_length: Longest evidence passage, in characters.
+        preferred_artist_boost: Score added on top of a song's text match when
+            one of its singers is a preferred artist.
+        semantic_preferred_artist_boost: Cosine similarity added, for ranking
+            only, to a song in the vector search when one of its singers is a
+            preferred artist. It is far smaller than ``preferred_artist_boost``
+            because cosine scores of nearby songs differ by hundredths.
+        rrf_k: Constant of Reciprocal Rank Fusion, which merges the full-text
+            and semantic rankings. Larger values flatten the difference between
+            ranks.
+        query_plan_max_count: Most search queries built from one playlist
+            request. When the request would give more, the later ones are
+            dropped and the theme query is always kept.
         phoenix_collector_endpoint: OpenTelemetry collector (Phoenix) URL.
     """
 
@@ -74,6 +112,7 @@ class Settings(BaseSettings):
         env_ignore_empty=True,
         extra="ignore",
         hide_input_in_errors=True,
+        toml_file="config.toml",
     )
 
     app_env: AppEnvironment = AppEnvironment.DEVELOPMENT
@@ -81,7 +120,7 @@ class Settings(BaseSettings):
     database_url: SecretStr | None = None
 
     elasticsearch_url: NonBlankStr = "http://localhost:9200"
-    elasticsearch_index: NonBlankStr = "lyrics"
+    elasticsearch_index: NonBlankStr
 
     evaluator_provider: ModelProvider = ModelProvider.FAKE
     evaluator_model: NonBlankStr | None = None
@@ -89,11 +128,59 @@ class Settings(BaseSettings):
     composer_model: NonBlankStr | None = None
     gemini_api_key: SecretStr | None = None
 
-    candidate_pool_min: int = Field(default=30, ge=1)
-    candidate_pool_max: int = Field(default=100, ge=1)
-    revision_limit: int = Field(default=1, ge=0, le=1)
+    candidate_pool_min: int = Field(ge=1)
+    candidate_pool_max: int = Field(ge=1)
+    revision_limit: int = Field(ge=0, le=1)
+
+    request_song_count_min: int = Field(ge=1)
+    request_song_count_max: int = Field(ge=1)
+    request_variability_min: float = Field(allow_inf_nan=False)
+    request_variability_max: float = Field(allow_inf_nan=False)
+    request_variability_default: float = Field(allow_inf_nan=False)
+    request_text_max_length: int = Field(ge=1)
+    request_list_max_items: int = Field(ge=1)
+
+    passage_max_count: int = Field(ge=1)
+    passage_max_length: int = Field(ge=1)
+
+    preferred_artist_boost: float = Field(gt=0, allow_inf_nan=False)
+    semantic_preferred_artist_boost: float = Field(gt=0, allow_inf_nan=False)
+
+    rrf_k: int = Field(ge=1)
+
+    query_plan_max_count: int = Field(ge=1)
 
     phoenix_collector_endpoint: NonBlankStr = "http://localhost:6006"
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Read ``config.toml`` after, and so below, the environment and ``.env``.
+
+        Args:
+            settings_cls: The settings class being built.
+            init_settings: Arguments passed to ``Settings(...)``.
+            env_settings: Real environment variables.
+            dotenv_settings: The ``.env`` file.
+            file_secret_settings: Secret files, unused here but kept in the
+                order pydantic-settings expects.
+
+        Returns:
+            The sources from highest to lowest priority.
+        """
+        return (
+            init_settings,
+            env_settings,
+            dotenv_settings,
+            TomlConfigSettingsSource(settings_cls),
+            file_secret_settings,
+        )
 
     @model_validator(mode="after")
     def check_candidate_pool_bounds(self) -> Self:
@@ -110,6 +197,46 @@ class Settings(BaseSettings):
             raise ValueError(
                 "CANDIDATE_POOL_MIN must not be greater than CANDIDATE_POOL_MAX"
             )
+        return self
+
+    @model_validator(mode="after")
+    def check_request_limits(self) -> Self:
+        """Reject playlist request limits that contradict each other.
+
+        Every problem is collected into a single error that names the
+        environment variables involved. The rules are: each minimum is at most
+        its maximum, and the default variability lies between its minimum and
+        maximum.
+
+        Returns:
+            The validated settings.
+
+        Raises:
+            ValueError: If any rule is broken.
+        """
+        problems: list[str] = []
+        if self.request_song_count_min > self.request_song_count_max:
+            problems.append(
+                "REQUEST_SONG_COUNT_MIN must not be greater than REQUEST_SONG_COUNT_MAX"
+            )
+        if self.request_variability_min > self.request_variability_max:
+            problems.append(
+                "REQUEST_VARIABILITY_MIN must not be greater than "
+                "REQUEST_VARIABILITY_MAX"
+            )
+        default_in_range = (
+            self.request_variability_min
+            <= self.request_variability_default
+            <= self.request_variability_max
+        )
+        if not default_in_range:
+            problems.append(
+                "REQUEST_VARIABILITY_DEFAULT must be between "
+                "REQUEST_VARIABILITY_MIN and REQUEST_VARIABILITY_MAX"
+            )
+
+        if problems:
+            raise ValueError("Invalid request limits: " + "; ".join(problems))
         return self
 
     @model_validator(mode="after")

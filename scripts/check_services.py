@@ -52,7 +52,9 @@ ELASTICSEARCH = "Elasticsearch"
 EMBEDDING_MODEL = "Embedding model"
 PHOENIX = "Phoenix (optional)"
 
-CONFIGURATION_FIX = "correct the variables named above in .env (see .env.example)"
+CONFIGURATION_FIX = (
+    "correct the variables named above in .env (see .env.example) or config.toml"
+)
 DATABASE_URL_FIX = "correct DATABASE_URL in .env (see .env.example)"
 POSTGRES_FIX = "docker compose up -d db"
 PGVECTOR_FIX = "uv run python etl.py init"
@@ -423,7 +425,7 @@ def main(argv: Sequence[str] | None = None, settings: Settings | None = None) ->
     Args:
         argv: Arguments without the program name; ``None`` reads ``sys.argv``.
         settings: The settings to check against; ``None`` loads them from the
-            environment and ``.env``.
+            environment, ``.env`` and ``config.toml``.
 
     Returns:
         The process exit code: 0 when no required check failed, 1 otherwise.

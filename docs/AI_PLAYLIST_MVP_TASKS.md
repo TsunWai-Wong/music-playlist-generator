@@ -134,7 +134,7 @@ Read the graph from top to bottom:
 
 1. The ETL process fetches and cleans song data, then creates both the Elasticsearch text index and pgvector embeddings.
 2. The browser submits a structured playlist request. FastAPI immediately creates a job so the browser can show progress instead of waiting on one long request.
-3. The workflow normalizes the request and searches the catalog from several angles. Hybrid retrieval merges lexical, lyric, and semantic results before applying preferences and avoid rules.
+3. The workflow normalizes the request and searches the catalog from several angles. Hybrid retrieval merges lexical, lyric, and semantic results; each search leaves out avoided artists and lifts the songs of preferred artists.
 4. Only the bounded candidate pool and short relevant lyric passages go to the evaluator. Full lyrics for every candidate are not sent to an expensive model.
 5. The ranker combines retrieval signals and structured evaluation scores. The composer may only choose IDs from this evaluated pool.
 6. Code checks hard rules first; a model then reviews softer qualities such as theme fit and flow. The workflow can revise once, so it cannot loop indefinitely.
@@ -318,25 +318,17 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** Candidate-pool builder and fake-search tests.
 - **Verify:** Overlapping searches produce one candidate per song, all signals survive, and the cap is always honored.
 
-### PL-021 — Apply avoid rules and preferred-artist boosts
-
-- **Purpose:** Respect explicit dislikes and make preferences visible without making them absolute requirements.
-- **Do:** Hard-filter avoided artists and exact prohibited terms where safe. Add a bounded preferred-artist feature; do not inject preferred songs that are unrelated to the theme.
-- **Files to amend/create:** `pop_can/playlist/retrieval.py`, `pop_can/playlist/models.py`, and `tests/unit/playlist/test_preferences.py`.
-- **Archive:** Preference-filter/scoring code and edge-case tests.
-- **Verify:** Avoided artists never survive, a preferred artist receives a visible bounded boost, and an unrelated preferred song can still rank below relevant songs.
-
-### PL-022 — Add a retrieval service integration test
+### PL-021 — Add a retrieval service integration test
 
 - **Purpose:** Prove all retrieval pieces work together before adding model cost and complexity.
 - **Do:** Wire repositories, text search, vector search, hybrid fusion, query planning, filtering, and pooling behind `CandidateRetriever`.
-- **Files to amend/create:** `pop_can/playlist/retrieval.py`, `tests/integration/test_candidate_retriever.py`, and `docs/evidence/PL-022-retrieval-integration.md`.
+- **Files to amend/create:** `pop_can/playlist/retrieval.py`, `tests/integration/test_candidate_retriever.py`, and `docs/evidence/PL-021-retrieval-integration.md`.
 - **Archive:** `tests/integration/test_candidate_retriever.py` and a redacted evidence note with IDs/scores only.
 - **Verify:** Against local services, one smoke query returns a unique, bounded pool with passages and component scores; rerunning it is stable enough to diagnose changes.
 
 ## Phase 2 — Build the evaluation and playlist workflow
 
-### PL-023 — Define the model gateway contract
+### PL-022 — Define the model gateway contract
 
 - **Purpose:** Keep the workflow independent from Jev, Gemini, OpenAI, or a local OpenAI-compatible server.
 - **Do:** Define a small interface for structured generation with system text, user text, a Pydantic response model, model name, timeout, and usage metadata.
@@ -344,7 +336,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** `pop_can/ai/base.py` and a contract test using a tiny fake implementation.
 - **Verify:** Workflow code can request a typed response without importing a vendor SDK.
 
-### PL-024 — Adapt the provider-neutral response types
+### PL-023 — Adapt the provider-neutral response types
 
 - **Purpose:** Reuse proven harness ideas without copying the full agent framework.
 - **Do:** Adapt only the needed message, response, usage, and provider protocol concepts from `/Users/sunnywong/sandbox_try/agent/providers/base.py`. Simplify them for single-turn structured workflow calls.
@@ -352,7 +344,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** `pop_can/ai/types.py`, tests, and an ADR note naming the source file and deliberate simplifications.
 - **Verify:** Types serialize cleanly and contain no imports from `sandbox_try` or its agent loop.
 
-### PL-025 — Add one real structured-output provider
+### PL-024 — Add one real structured-output provider
 
 - **Purpose:** Let the MVP call the selected hosted model through the gateway.
 - **Do:** Adapt either the Gemini provider already used by this repo’s dependencies or the provider selected by the team. Support Pydantic structured output, timeouts, and usage extraction only.
@@ -360,7 +352,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** One provider adapter, mocked SDK tests, and required environment variable names.
 - **Verify:** A mocked valid response becomes the requested Pydantic model; invalid structured output raises a clear typed error.
 
-### PL-026 — Add retry and fallback policy
+### PL-025 — Add retry and fallback policy
 
 - **Purpose:** Handle temporary model failures without hiding permanent prompt/schema bugs.
 - **Do:** Adapt the small useful portion of `sandbox_try/agent/llm_service.py`: bounded retries with backoff for retryable failures and optional provider/model fallback. Keep total attempt and timeout limits explicit.
@@ -368,7 +360,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** `pop_can/ai/service.py` and tests for retryable, non-retryable, fallback, and exhausted cases.
 - **Verify:** Tests prove the maximum number of calls, no retry on validation errors, and preserved usage/error details.
 
-### PL-027 — Add a fake model gateway
+### PL-026 — Add a fake model gateway
 
 - **Purpose:** Make almost all workflow and API tests fast, free, and deterministic.
 - **Do:** Create a configurable fake that returns queued typed responses and records requests.
@@ -376,7 +368,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** `tests/fakes/fake_model_gateway.py` and its unit tests.
 - **Verify:** A test can assert exact prompt inputs, return a typed object, and simulate timeout or malformed output without a network call.
 
-### PL-028 — Normalize structured form input
+### PL-027 — Normalize structured form input
 
 - **Purpose:** Avoid spending an LLM call when the frontend already sends structured fields.
 - **Do:** Normalize whitespace, split/deduplicate artist names and moods, map the variability slider, and produce a `NormalizedPlaylistRequest` deterministically.
@@ -384,7 +376,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** Normalizer code and table-driven tests.
 - **Verify:** The project-scope example normalizes exactly as documented, duplicates disappear, and empty optional fields become consistent empty values.
 
-### PL-029 — Parse a natural-language request
+### PL-028 — Parse a natural-language request
 
 - **Purpose:** Support the future single-text input described in the scope without changing downstream workflow types.
 - **Do:** Add a structured-output prompt that extracts the same normalized request model. Include current defaults and limits in the prompt, and keep this path separate from form normalization.
@@ -392,7 +384,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** Parser, prompt text, and fake-gateway tests using three example sentences.
 - **Verify:** Tests correctly extract theme, moods, scenario, count, artists, avoid rules, and variability; missing details use documented defaults.
 
-### PL-030 — Define song-evaluation output and prompt
+### PL-029 — Define song-evaluation output and prompt
 
 - **Purpose:** Make “good match” measurable and machine-readable.
 - **Do:** Define theme, mood, scenario, artist preference, overall score, match boolean, short reason, and evidence passage IDs. Write a prompt that forbids unsupported lyric claims.
@@ -400,15 +392,15 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** Evaluator schema, prompt, and validation tests for score ranges and evidence references.
 - **Verify:** Invalid scores and unknown passage IDs are rejected; a valid example parses without free-form JSON handling.
 
-### PL-031 — Implement the Jev evaluator adapter
+### PL-030 — Implement the Jev evaluator adapter
 
 - **Purpose:** Isolate the unknown/external Jev contract from the rest of the system.
 - **Do:** Implement `SongEvaluator` through the configured model gateway or documented Jev API. If the real contract is still unavailable, finish a fake-backed adapter and archive the exact missing contract fields as a blocker.
-- **Files to amend/create:** `pop_can/playlist/evaluator.py`, `tests/unit/playlist/test_evaluator.py`, and `docs/evidence/PL-031-jev-contract.md`.
-- **Archive:** `pop_can/playlist/evaluator.py`, adapter tests, and `docs/evidence/PL-031-jev-contract.md` with no credentials.
+- **Files to amend/create:** `pop_can/playlist/evaluator.py`, `tests/unit/playlist/test_evaluator.py`, and `docs/evidence/PL-030-jev-contract.md`.
+- **Archive:** `pop_can/playlist/evaluator.py`, adapter tests, and `docs/evidence/PL-030-jev-contract.md` with no credentials.
 - **Verify:** One candidate plus bounded passages returns a typed score; a timeout or invalid response becomes a controlled evaluator error, not a crash with secret-bearing output.
 
-### PL-032 — Batch and limit candidate evaluation
+### PL-031 — Batch and limit candidate evaluation
 
 - **Purpose:** Evaluate enough candidates without runaway requests, tokens, or payload size.
 - **Do:** Chunk candidates, cap passages and characters, collect per-batch usage, and define partial-failure behavior. Keep concurrency low/configurable.
@@ -416,7 +408,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** Batch evaluator code and tests with successful, partial, and total failure batches.
 - **Verify:** No batch exceeds configured candidates/characters, successful results keep input IDs, and failures are summarized with a retryable flag.
 
-### PL-033 — Add configurable score weighting
+### PL-032 — Add configurable score weighting
 
 - **Purpose:** Rank candidates without burying experimental weights in code.
 - **Do:** Combine evaluator dimensions and retrieval/preference features with named settings. Validate that weights are non-negative and normalize or clearly document their total.
@@ -424,7 +416,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** `pop_can/playlist/ranking.py`, settings additions, and arithmetic tests.
 - **Verify:** Hand-calculated examples match the code, tie-breaking is stable, and changing one configured weight changes only the expected ranking feature.
 
-### PL-034 — Create a deterministic composer baseline
+### PL-033 — Create a deterministic composer baseline
 
 - **Purpose:** Always have a cheap fallback and a benchmark for the LLM composer.
 - **Do:** Select exactly N high-ranking songs while enforcing an artist cap and using variability to trade score for diversity. Add a simple deterministic order.
@@ -432,7 +424,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** `pop_can/playlist/composer.py` baseline strategy and tests.
 - **Verify:** It returns exactly N unique songs when enough exist, respects artist caps/avoid rules, and reports “not enough candidates” clearly.
 
-### PL-035 — Add the LLM playlist composer
+### PL-034 — Add the LLM playlist composer
 
 - **Purpose:** Improve title, description, song order, coherence, and per-song explanations.
 - **Do:** Ask the gateway to choose only from evaluated candidate IDs and return a typed playlist. Include score summaries and short passages, not full lyrics.
@@ -440,7 +432,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** LLM composer, prompt, and fake-gateway tests for valid and hallucinated IDs.
 - **Verify:** Valid output preserves the requested count and candidate IDs; unknown, duplicate, or avoided IDs are rejected before returning to the user.
 
-### PL-036 — Add deterministic hard-constraint validation
+### PL-035 — Add deterministic hard-constraint validation
 
 - **Purpose:** Check facts in code instead of asking a model to count or remember hard rules.
 - **Do:** Validate song count, unique IDs, membership in the candidate pool, avoided artists, required fields, and artist cap.
@@ -448,7 +440,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** `pop_can/playlist/validation.py` and one test per rule.
 - **Verify:** Each broken rule produces a specific machine-readable issue; a valid playlist returns no hard errors.
 
-### PL-037 — Add playlist-level model evaluation
+### PL-036 — Add playlist-level model evaluation
 
 - **Purpose:** Judge softer qualities such as theme fit, mood, scenario, diversity, and flow.
 - **Do:** Define a structured playlist review with scores, pass/fail, and actionable fixes. Do not let the reviewer directly invent replacement songs.
@@ -456,7 +448,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** Review schema, prompt, and fake-gateway tests.
 - **Verify:** Review output references only playlist IDs, supplies fixes on failure, and validates score ranges.
 
-### PL-038 — Add one bounded revision pass
+### PL-037 — Add one bounded revision pass
 
 - **Purpose:** Repair a weak playlist without an open-ended agent loop.
 - **Do:** If hard validation or playlist review fails, allow one configured recompose/reorder pass using the issues. Validate again and then return success or a clear failure.
@@ -464,7 +456,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** Revision coordinator and tests for pass-first-time, pass-after-revision, and still-failed cases.
 - **Verify:** A test proves the composer is called at most twice and the reviewer/revision limit can never loop forever.
 
-### PL-039 — Assemble `PlaylistWorkflow`
+### PL-038 — Assemble `PlaylistWorkflow`
 
 - **Purpose:** Provide one application service that implements the scope’s full sequence.
 - **Do:** Wire normalize, retrieve, evaluate, rank, compose, validate, review, and optional revise behind one method with dependency injection.
@@ -472,7 +464,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** `pop_can/playlist/workflow.py` and an end-to-end unit test using fake search/model dependencies.
 - **Verify:** The test starts with the scope’s request and ends with a typed final playlist of the requested length plus explanations.
 
-### PL-040 — Trace workflow stages and usage
+### PL-039 — Trace workflow stages and usage
 
 - **Purpose:** Make retrieval quality, latency, calls, retries, and cost diagnosable.
 - **Do:** Add spans for each workflow stage and attributes for counts, duration, model, tokens, retries, and validation result. Exclude full lyrics and secrets.
@@ -482,7 +474,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 
 ## Phase 3 — Expose the workflow as a small web application
 
-### PL-041 — Create the FastAPI application factory
+### PL-040 — Create the FastAPI application factory
 
 - **Purpose:** Start an API without constructing heavy models during import or tests.
 - **Do:** Add an app factory with dependency wiring, lifespan setup, exception handlers, `/health/live`, and `/health/ready`.
@@ -490,7 +482,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** `pop_can/api/app.py`, package files, and health endpoint tests.
 - **Verify:** The app imports without loading the embedding model; liveness returns 200; readiness reports each required dependency truthfully.
 
-### PL-042 — Define the API contract
+### PL-041 — Define the API contract
 
 - **Purpose:** Give frontend and backend developers stable request, job, and result shapes.
 - **Do:** Define create-job, job-status, failure, and playlist-result response models and document status values.
@@ -498,7 +490,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** `pop_can/api/models.py`, OpenAPI assertions, and one example payload in `docs/api.md`.
 - **Verify:** FastAPI’s generated OpenAPI contains all fields, enums, limits, and response codes expected by the examples.
 
-### PL-043 — Add an in-memory job store
+### PL-042 — Add an in-memory job store
 
 - **Purpose:** Let the browser show progress while a playlist is generated.
 - **Do:** Store job ID, status, current stage, timestamps, result, and a safe error summary behind a lock. Document that it is single-process and non-durable.
@@ -506,7 +498,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** `pop_can/api/jobs.py` and unit tests for create, update, complete, fail, and missing ID.
 - **Verify:** State transitions are validated and two test threads cannot corrupt the same job.
 
-### PL-044 — Run playlist generation in the background
+### PL-043 — Run playlist generation in the background
 
 - **Purpose:** Return quickly from form submission while the workflow continues.
 - **Do:** Add `POST /api/playlists` that validates input, creates a job, starts the workflow with FastAPI background execution, and updates stage/status.
@@ -514,7 +506,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** Route code and API tests using a fake workflow.
 - **Verify:** The endpoint returns `202` and a job ID, invalid input returns `422`, and a fake completion updates the stored result.
 
-### PL-045 — Add status and result endpoints
+### PL-044 — Add status and result endpoints
 
 - **Purpose:** Let the frontend poll safely and show useful failures.
 - **Do:** Add `GET /api/playlists/{job_id}` with pending/running/completed/failed responses and `404` for unknown IDs. Keep internal exception details out of the response.
@@ -522,47 +514,47 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** Route code and tests for every status.
 - **Verify:** Completed jobs return the typed playlist, failed jobs return a safe message plus request ID, and unknown jobs return `404`.
 
-### PL-046 — Build the basic playlist form
+### PL-045 — Build the basic playlist form
 
 - **Purpose:** Give a user the smallest usable interface early.
 - **Do:** Add a server-rendered/static page with theme, mood, scenario, song count, preferred artists, avoid, and variability fields. Use real labels and short examples.
-- **Files to amend/create:** `pop_can/web/index.html`, `pop_can/web/styles.css`, `pop_can/api/app.py`, and `docs/evidence/PL-046-form.png`.
-- **Archive:** `pop_can/web/index.html`, CSS, and a screenshot in `docs/evidence/PL-046-form.png`.
+- **Files to amend/create:** `pop_can/web/index.html`, `pop_can/web/styles.css`, `pop_can/api/app.py`, and `docs/evidence/PL-045-form.png`.
+- **Archive:** `pop_can/web/index.html`, CSS, and a screenshot in `docs/evidence/PL-045-form.png`.
 - **Verify:** Every scope field is present, required fields are marked, labels focus their inputs, and the page works without JavaScript up to the point of submission guidance.
 
-### PL-047 — Add client-side input help
+### PL-046 — Add client-side input help
 
 - **Purpose:** Catch easy mistakes before a request reaches the server.
 - **Do:** Add accessible validation for blank theme/count bounds, explain comma-separated artists/avoid values, display the variability meaning, and keep server validation authoritative.
-- **Files to amend/create:** `pop_can/web/index.html`, `pop_can/web/styles.css`, `pop_can/web/app.js`, and `docs/evidence/PL-047-client-validation.md`.
+- **Files to amend/create:** `pop_can/web/index.html`, `pop_can/web/styles.css`, `pop_can/web/app.js`, and `docs/evidence/PL-046-client-validation.md`.
 - **Archive:** Frontend script/CSS changes and small DOM tests if a JS test setup already exists; otherwise archive manual cases.
 - **Verify:** Keyboard-only checks can reach every field, invalid values show beside the right input, and valid data matches the API request shape.
 
-### PL-048 — Submit and poll for progress
+### PL-047 — Submit and poll for progress
 
 - **Purpose:** Connect the form to the background job API.
 - **Do:** Submit JSON, prevent duplicate submits, poll with a bounded interval, show the current workflow stage, and stop polling on complete/fail or after a client timeout.
-- **Files to amend/create:** `pop_can/web/app.js`, `pop_can/web/index.html`, and `docs/evidence/PL-048-progress.md`.
-- **Archive:** Frontend JavaScript and `docs/evidence/PL-048-progress.md` with tested state transitions.
+- **Files to amend/create:** `pop_can/web/app.js`, `pop_can/web/index.html`, and `docs/evidence/PL-047-progress.md`.
+- **Archive:** Frontend JavaScript and `docs/evidence/PL-047-progress.md` with tested state transitions.
 - **Verify:** Mocked API responses show pending, running, completed, failed, and network-error states without duplicate jobs or endless polling.
 
-### PL-049 — Render the final playlist
+### PL-048 — Render the final playlist
 
 - **Purpose:** Display the product promised by the scope, not raw workflow JSON.
 - **Do:** Render title, description, numbered songs, artists, artwork when available, safe YouTube links when available, and “why it fits” text. Treat all returned text as text, not HTML.
-- **Files to amend/create:** `pop_can/web/app.js`, `pop_can/web/index.html`, `pop_can/web/styles.css`, and `docs/evidence/PL-049-playlist.png`.
+- **Files to amend/create:** `pop_can/web/app.js`, `pop_can/web/index.html`, `pop_can/web/styles.css`, and `docs/evidence/PL-048-playlist.png`.
 - **Archive:** Rendering code/styles and a screenshot using fictional/fake data.
 - **Verify:** Exactly N tracks render in order, missing image/link fields degrade cleanly, and injected HTML in a title is displayed harmlessly as text.
 
-### PL-050 — Polish loading, error, mobile, and accessibility states
+### PL-049 — Polish loading, error, mobile, and accessibility states
 
 - **Purpose:** Make the MVP pleasant and understandable outside the happy path.
 - **Do:** Add a visible focus state, status announcements, retry button, empty-state copy, mobile layout, reduced-motion behavior, and color contrast checks.
-- **Files to amend/create:** `pop_can/web/index.html`, `pop_can/web/styles.css`, `pop_can/web/app.js`, and `docs/evidence/PL-050-accessibility.md` plus screenshots.
+- **Files to amend/create:** `pop_can/web/index.html`, `pop_can/web/styles.css`, `pop_can/web/app.js`, and `docs/evidence/PL-049-accessibility.md` plus screenshots.
 - **Archive:** CSS/HTML changes plus desktop/mobile screenshots and a short accessibility checklist.
 - **Verify:** The full flow is usable by keyboard at narrow and desktop widths, failures offer a next action, and automated accessibility scanning has no serious violations.
 
-### PL-051 — Add API-to-workflow integration tests
+### PL-050 — Add API-to-workflow integration tests
 
 - **Purpose:** Catch wiring mistakes between HTTP, jobs, and the real workflow service.
 - **Do:** Use real workflow orchestration with fake retrieval/evaluator/composer dependencies. Test success, not-enough-candidates, evaluator failure, and revision failure.
@@ -570,7 +562,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** `tests/integration/test_playlist_api.py`.
 - **Verify:** Tests assert response codes, job terminal states, result shape, and safe errors without calling external services.
 
-### PL-052 — Add one browser smoke test
+### PL-051 — Add one browser smoke test
 
 - **Purpose:** Prove a user can complete the main journey in a real browser.
 - **Do:** Add one Playwright test (or the team’s chosen browser tool) that fills the form, submits, observes progress, and sees the expected fake playlist.
@@ -580,23 +572,23 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 
 ## Phase 4 — Evaluate, package, and hand off the MVP
 
-### PL-053 — Add app and Phoenix services to Compose
+### PL-052 — Add app and Phoenix services to Compose
 
 - **Purpose:** Start the database, search, tracing UI, and web app consistently.
 - **Do:** Add API and optional Phoenix services, health checks, environment wiring, and dependency order. Keep ETL as a one-shot profile.
-- **Files to amend/create:** `docker-compose.yml`, `Dockerfile`, `.dockerignore`, `.env.example`, and `docs/evidence/PL-053-compose-config.md`.
+- **Files to amend/create:** `docker-compose.yml`, `Dockerfile`, `.dockerignore`, `.env.example`, and `docs/evidence/PL-052-compose-config.md`.
 - **Archive:** Compose/Dockerfile changes and redacted `docker compose config` evidence.
 - **Verify:** `docker compose config` succeeds; required services become healthy; the API container does not contain secrets baked into its image.
 
-### PL-054 — Add one bootstrap command
+### PL-053 — Add one bootstrap command
 
 - **Purpose:** Replace tribal setup knowledge with one repeatable readiness path.
 - **Do:** Add a command that initializes schemas, reports whether ETL data is present, embeds missing songs, builds/refreshes the Elasticsearch index, and runs health checks. Make expensive steps explicit and resumable.
-- **Files to amend/create:** `scripts/bootstrap.py`, `Makefile`, `etl.py`, and `docs/evidence/PL-054-bootstrap.md`.
+- **Files to amend/create:** `scripts/bootstrap.py`, `Makefile`, `etl.py`, and `docs/evidence/PL-053-bootstrap.md`.
 - **Archive:** Script/Make target, help text, and a redacted successful run summary.
 - **Verify:** Running it twice is safe; the second run skips unchanged embeddings and does not duplicate songs or search documents.
 
-### PL-055 — Define the evaluation dataset format
+### PL-054 — Define the evaluation dataset format
 
 - **Purpose:** Measure playlist quality consistently instead of relying only on demos.
 - **Do:** Define JSONL records for request, optional must/should-not song IDs or artists, human notes, and language. Add 10 varied requests covering theme, mood, scenario, artist preference, avoid, and variability.
@@ -604,7 +596,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** `evaluation/requests.jsonl`, schema/model, and validation tests. Do not include full lyrics.
 - **Verify:** All 10 records validate and collectively cover every input feature at least once.
 
-### PL-056 — Build the offline evaluation runner
+### PL-055 — Build the offline evaluation runner
 
 - **Purpose:** Compare workflow changes using repeatable metrics.
 - **Do:** Run selected requests and report exact song count, avoided-artist violations, preferred-artist inclusion, duplicate rate, artist diversity, failures, latency, calls, tokens, and estimated cost when pricing is configured.
@@ -612,7 +604,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** `evaluation/run.py`, metric tests, and machine-readable output format.
 - **Verify:** A fake set produces hand-checkable metric values and the runner can resume/skip already completed request IDs.
 
-### PL-057 — Record the first human-reviewed baseline
+### PL-056 — Record the first human-reviewed baseline
 
 - **Purpose:** Establish whether the MVP is useful before tuning weights and prompts.
 - **Do:** Run the 10-request set, manually rate song relevance and playlist quality, and note obvious failure patterns. Do not tune during this task.
@@ -620,7 +612,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** `evaluation/baselines/mvp-001-summary.md` plus machine-readable results containing IDs/scores, not full lyrics or secrets.
 - **Verify:** The report includes configuration/commit, completion rate, constraint violations, average human ratings, latency/cost, and the top three next improvements.
 
-### PL-058 — Add operational limits and safe failures
+### PL-057 — Add operational limits and safe failures
 
 - **Purpose:** Prevent accidental high cost, overload, or oversized model prompts.
 - **Do:** Enforce request size, song count, candidate count, passage characters, model attempts, per-stage timeout, one revision, and safe external-error messages. Add basic API rate limiting if this will be internet-accessible.
@@ -628,7 +620,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** Settings/code/tests and a limits table in operations docs.
 - **Verify:** One test trips each limit, no test causes an unbounded call loop, and user-facing errors contain a request ID but no secret or raw provider body.
 
-### PL-059 — Add continuous integration
+### PL-058 — Add continuous integration
 
 - **Purpose:** Run cheap quality checks on every change.
 - **Do:** Configure CI for formatting/lint, type checks, and unit tests. Keep service-heavy, model, and browser tests in a documented separate job or local command until their dependencies are stable.
@@ -636,7 +628,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** CI configuration and status badge/link in the README if appropriate.
 - **Verify:** CI passes on the branch and intentionally introducing a lint or unit-test failure makes the correct job fail.
 
-### PL-060 — Expand the README into a real runbook
+### PL-059 — Expand the README into a real runbook
 
 - **Purpose:** Let a new junior developer run and understand the project without oral instructions.
 - **Do:** Document architecture, prerequisites, environment variables, startup, data audit, bootstrap/indexing, tests, web use, tracing, evaluation, common errors, and the single-process job-store limitation.
@@ -644,19 +636,19 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** `README.md` and any small linked diagrams. Preserve useful existing logging notes.
 - **Verify:** A developer following only the README can reach a healthy API and knows which commands are expensive or require credentials.
 
-### PL-061 — Perform and archive the MVP release smoke test
+### PL-060 — Perform and archive the MVP release smoke test
 
 - **Purpose:** Confirm the deliverable works as one product, not only as isolated tests.
 - **Do:** From a clean environment, start services, run readiness/bootstrap, generate two playlists (one basic and one using optional fields), inspect traces, and run the automated suites.
-- **Files to amend/create:** `docs/evidence/PL-061-mvp-smoke.md` and two screenshots under `docs/evidence/`.
-- **Archive:** `docs/evidence/PL-061-mvp-smoke.md`, two UI screenshots, tested commit/config identifiers, timings, and any accepted limitations. Do not archive lyrics or secrets.
+- **Files to amend/create:** `docs/evidence/PL-060-mvp-smoke.md` and two screenshots under `docs/evidence/`.
+- **Archive:** `docs/evidence/PL-060-mvp-smoke.md`, two UI screenshots, tested commit/config identifiers, timings, and any accepted limitations. Do not archive lyrics or secrets.
 - **Verify:** Both playlists have the requested number of unique songs, obey avoid rules, include explanations, render in the browser, and have traceable workflow stages; all required automated checks pass.
 
 ## MVP completion line
 
-The product is an MVP when PL-001 through PL-061 are complete and the release smoke test passes. The first usable vertical slice arrives earlier, after PL-045 with fake dependencies; after PL-052 it is testable through a browser; PL-053 through PL-061 make it reproducible and measurable.
+The product is an MVP when PL-001 through PL-060 are complete and the release smoke test passes. The first usable vertical slice arrives earlier, after PL-044 with fake dependencies; after PL-051 it is testable through a browser; PL-052 through PL-060 make it reproducible and measurable.
 
-At 45 minutes per card, the full plan is about 46 focused developer-hours. That is a planning estimate, not a deadline. External access problems (Jev credentials/contract, model quota, missing database contents, model download, or Docker resources) should become explicit blocker/follow-up cards rather than making one card grow indefinitely.
+At 45 minutes per card, the full plan is about 45 focused developer-hours. That is a planning estimate, not a deadline. External access problems (Jev credentials/contract, model quota, missing database contents, model download, or Docker resources) should become explicit blocker/follow-up cards rather than making one card grow indefinitely.
 
 ## Deliberately deferred work
 

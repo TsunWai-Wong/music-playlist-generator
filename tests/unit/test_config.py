@@ -3,8 +3,15 @@
 The repository root holds a real, git-ignored ``.env``. Every test therefore
 builds ``Settings`` with ``_env_file=None`` (or an explicit temporary file) so
 that nothing here depends on, or reads, a developer's local secrets.
+
+``Settings`` reads ``config.toml`` from the working directory. Tests start in
+the repository root (see ``tests/conftest.py``), so they load the committed
+file; tests of the file mechanics change into a temporary directory that holds
+their own copy.
 """
 
+import json
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -13,6 +20,7 @@ from pydantic import ValidationError
 from pop_can.config import AppEnvironment, ModelProvider, Settings
 
 ENV_EXAMPLE = Path(__file__).resolve().parents[2] / ".env.example"
+CONFIG_TOML = Path(__file__).resolve().parents[2] / "config.toml"
 
 DATABASE_PASSWORD = "s3cret-pw"
 DATABASE_URL = f"postgresql://user:{DATABASE_PASSWORD}@db.internal:5432/cantopop"
@@ -56,7 +64,7 @@ def load_settings(
 
 
 def test_defaults_load_from_an_empty_environment() -> None:
-    """With nothing configured, every setting takes its documented default."""
+    """With an empty environment, settings take the code defaults and config.toml."""
     settings = Settings(_env_file=None)
 
     assert settings.app_env is AppEnvironment.DEVELOPMENT
@@ -71,6 +79,19 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.candidate_pool_min == 30
     assert settings.candidate_pool_max == 100
     assert settings.revision_limit == 1
+    assert settings.request_song_count_min == 1
+    assert settings.request_song_count_max == 50
+    assert settings.request_variability_min == 0.0
+    assert settings.request_variability_max == 1.0
+    assert settings.request_variability_default == 0.5
+    assert settings.request_text_max_length == 200
+    assert settings.request_list_max_items == 20
+    assert settings.passage_max_count == 3
+    assert settings.passage_max_length == 200
+    assert settings.preferred_artist_boost == 5.0
+    assert settings.semantic_preferred_artist_boost == 0.05
+    assert settings.rrf_k == 60
+    assert settings.query_plan_max_count == 3
     assert settings.phoenix_collector_endpoint == "http://localhost:6006"
 
 
@@ -87,6 +108,24 @@ def test_defaults_load_from_an_empty_environment() -> None:
         ("CANDIDATE_POOL_MIN", "10", "candidate_pool_min", 10),
         ("CANDIDATE_POOL_MAX", "60", "candidate_pool_max", 60),
         ("REVISION_LIMIT", "0", "revision_limit", 0),
+        ("REQUEST_SONG_COUNT_MIN", "3", "request_song_count_min", 3),
+        ("REQUEST_SONG_COUNT_MAX", "25", "request_song_count_max", 25),
+        ("REQUEST_VARIABILITY_MIN", "0.2", "request_variability_min", 0.2),
+        ("REQUEST_VARIABILITY_MAX", "0.9", "request_variability_max", 0.9),
+        ("REQUEST_VARIABILITY_DEFAULT", "0.3", "request_variability_default", 0.3),
+        ("REQUEST_TEXT_MAX_LENGTH", "80", "request_text_max_length", 80),
+        ("REQUEST_LIST_MAX_ITEMS", "5", "request_list_max_items", 5),
+        ("PASSAGE_MAX_COUNT", "2", "passage_max_count", 2),
+        ("PASSAGE_MAX_LENGTH", "120", "passage_max_length", 120),
+        ("PREFERRED_ARTIST_BOOST", "2.5", "preferred_artist_boost", 2.5),
+        (
+            "SEMANTIC_PREFERRED_ARTIST_BOOST",
+            "0.1",
+            "semantic_preferred_artist_boost",
+            0.1,
+        ),
+        ("RRF_K", "30", "rrf_k", 30),
+        ("QUERY_PLAN_MAX_COUNT", "2", "query_plan_max_count", 2),
         (
             "PHOENIX_COLLECTOR_ENDPOINT",
             "http://phoenix:6006",
@@ -166,6 +205,37 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
         ({"CANDIDATE_POOL_MAX": "0"}, "candidate_pool_max"),
         ({"REVISION_LIMIT": "2"}, "revision_limit"),
         ({"REVISION_LIMIT": "-1"}, "revision_limit"),
+        (
+            {"REQUEST_SONG_COUNT_MIN": "30", "REQUEST_SONG_COUNT_MAX": "10"},
+            "REQUEST_SONG_COUNT_MIN must not be greater than REQUEST_SONG_COUNT_MAX",
+        ),
+        (
+            {"REQUEST_VARIABILITY_MIN": "0.8", "REQUEST_VARIABILITY_MAX": "0.2"},
+            "REQUEST_VARIABILITY_MIN must not be greater than REQUEST_VARIABILITY_MAX",
+        ),
+        (
+            {"REQUEST_VARIABILITY_DEFAULT": "1.5"},
+            "REQUEST_VARIABILITY_DEFAULT must be between",
+        ),
+        ({"REQUEST_VARIABILITY_DEFAULT": "nan"}, "request_variability_default"),
+        ({"REQUEST_SONG_COUNT_MIN": "0"}, "request_song_count_min"),
+        ({"REQUEST_SONG_COUNT_MAX": "0"}, "request_song_count_max"),
+        ({"REQUEST_TEXT_MAX_LENGTH": "0"}, "request_text_max_length"),
+        ({"REQUEST_LIST_MAX_ITEMS": "0"}, "request_list_max_items"),
+        ({"PASSAGE_MAX_COUNT": "0"}, "passage_max_count"),
+        ({"PASSAGE_MAX_LENGTH": "0"}, "passage_max_length"),
+        ({"PREFERRED_ARTIST_BOOST": "0"}, "preferred_artist_boost"),
+        ({"PREFERRED_ARTIST_BOOST": "nan"}, "preferred_artist_boost"),
+        (
+            {"SEMANTIC_PREFERRED_ARTIST_BOOST": "0"},
+            "semantic_preferred_artist_boost",
+        ),
+        (
+            {"SEMANTIC_PREFERRED_ARTIST_BOOST": "nan"},
+            "semantic_preferred_artist_boost",
+        ),
+        ({"RRF_K": "0"}, "rrf_k"),
+        ({"QUERY_PLAN_MAX_COUNT": "0"}, "query_plan_max_count"),
         ({"ELASTICSEARCH_INDEX": "   "}, "elasticsearch_index"),
         ({"APP_ENV": "staging"}, "app_env"),
         ({"EVALUATOR_PROVIDER": "unknown"}, "evaluator_provider"),
@@ -321,11 +391,117 @@ def parse_env_example() -> dict[str, str]:
     return entries
 
 
-def test_env_example_names_every_setting() -> None:
-    """Adding a setting without documenting it in .env.example fails here."""
-    expected = {name.upper() for name in Settings.model_fields}
+def parse_config_toml() -> dict[str, object]:
+    """Read the committed ``config.toml`` into a mapping of setting names to values."""
+    return tomllib.loads(CONFIG_TOML.read_text(encoding="utf-8"))
 
-    assert set(parse_env_example()) == expected
+
+def write_config_toml(directory: Path, **overrides: object) -> None:
+    """Write a complete ``config.toml`` into ``directory``.
+
+    Args:
+        directory: Where the file is created.
+        overrides: Keys that replace, or add to, the committed file's values.
+    """
+    values = parse_config_toml() | overrides
+    lines = [f"{key} = {json.dumps(value)}" for key, value in values.items()]
+    (directory / "config.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_every_setting_is_in_exactly_one_of_env_example_and_config_toml() -> None:
+    """Adding a setting without placing it in one of the two files fails here."""
+    in_env_example = {name.lower() for name in parse_env_example()}
+    in_config_toml = set(parse_config_toml())
+
+    assert in_env_example | in_config_toml == set(Settings.model_fields)
+    assert in_env_example & in_config_toml == set()
+
+
+def test_config_toml_contains_no_secret_settings() -> None:
+    """Secrets belong in .env; the committed config file must not name them."""
+    secret_fields = {
+        name
+        for name, field in Settings.model_fields.items()
+        if "SecretStr" in str(field.annotation)
+    }
+
+    assert secret_fields
+    assert secret_fields.isdisjoint(parse_config_toml())
+
+
+def test_config_toml_values_are_loaded(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Values in config.toml reach the settings."""
+    write_config_toml(
+        tmp_path, request_song_count_max=25, elasticsearch_index="songs_v2"
+    )
+    monkeypatch.chdir(tmp_path)
+
+    settings = Settings(_env_file=None)
+
+    assert settings.request_song_count_max == 25
+    assert settings.elasticsearch_index == "songs_v2"
+    assert settings.candidate_pool_max == 100
+
+
+def test_dotenv_and_environment_override_config_toml(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Priority is the environment, then .env, then config.toml."""
+    write_config_toml(tmp_path, request_song_count_max=25)
+    env_file = tmp_path / ".env"
+    env_file.write_text("REQUEST_SONG_COUNT_MAX=40\n")
+    monkeypatch.chdir(tmp_path)
+
+    assert Settings(_env_file=None).request_song_count_max == 25
+    assert Settings(_env_file=env_file).request_song_count_max == 40
+
+    monkeypatch.setenv("REQUEST_SONG_COUNT_MAX", "30")
+    assert Settings(_env_file=env_file).request_song_count_max == 30
+
+
+def test_missing_config_toml_names_every_setting_it_supplies(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Without the file, exactly the settings it owns are reported as missing."""
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(ValidationError) as excinfo:
+        Settings(_env_file=None)
+
+    missing = {
+        error["loc"][0]
+        for error in excinfo.value.errors()
+        if error["type"] == "missing"
+    }
+    assert missing == set(parse_config_toml())
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected_message"),
+    [
+        (
+            {"request_song_count_min": 60},
+            "REQUEST_SONG_COUNT_MIN must not be greater than REQUEST_SONG_COUNT_MAX",
+        ),
+        ({"request_text_max_length": 0}, "request_text_max_length"),
+        ({"revision_limit": 2}, "revision_limit"),
+        ({"elasticsearch_index": "  "}, "elasticsearch_index"),
+    ],
+)
+def test_config_toml_values_are_validated(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    overrides: dict[str, object],
+    expected_message: str,
+) -> None:
+    """A bad value in config.toml fails like the same value in the environment."""
+    write_config_toml(tmp_path, **overrides)
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(ValidationError, match=expected_message):
+        Settings(_env_file=None)
 
 
 def test_env_example_contains_no_secret_values() -> None:
