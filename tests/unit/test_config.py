@@ -91,6 +91,7 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.preferred_artist_boost == 5.0
     assert settings.semantic_preferred_artist_boost == 0.05
     assert settings.rrf_k == 60
+    assert settings.query_plan_max_count == 3
     assert settings.phoenix_collector_endpoint == "http://localhost:6006"
 
 
@@ -124,6 +125,7 @@ def test_defaults_load_from_an_empty_environment() -> None:
             0.1,
         ),
         ("RRF_K", "30", "rrf_k", 30),
+        ("QUERY_PLAN_MAX_COUNT", "2", "query_plan_max_count", 2),
         (
             "PHOENIX_COLLECTOR_ENDPOINT",
             "http://phoenix:6006",
@@ -233,6 +235,7 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
             "semantic_preferred_artist_boost",
         ),
         ({"RRF_K": "0"}, "rrf_k"),
+        ({"QUERY_PLAN_MAX_COUNT": "0"}, "query_plan_max_count"),
         ({"ELASTICSEARCH_INDEX": "   "}, "elasticsearch_index"),
         ({"APP_ENV": "staging"}, "app_env"),
         ({"EVALUATOR_PROVIDER": "unknown"}, "evaluator_provider"),

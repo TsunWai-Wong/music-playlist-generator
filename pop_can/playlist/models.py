@@ -15,7 +15,8 @@ wanted and avoided) are reported in plain language. Malformed input, such as
 text where a number belongs, keeps Pydantic's standard message.
 
 The rest of the module holds what the workflow stages pass to each other after
-the request: ``SongCandidate`` (retrieval), ``EvaluatedCandidate``
+the request: ``RetrievalQuery`` (query planning), ``SongCandidate``
+(retrieval), ``EvaluatedCandidate``
 (evaluation), ``PlaylistTrack`` and ``FinalPlaylist`` (composition), and
 ``ValidationResult`` (checking). They carry no configurable limits, so they
 are built and loaded like any Pydantic model. They also do not enforce the
@@ -305,6 +306,14 @@ Score = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 FiniteFloat = Annotated[float, Field(allow_inf_nan=False)]
 
 
+class QueryKind(StrEnum):
+    """Which part of a request a retrieval query is built from."""
+
+    THEME = "theme"
+    THEME_MOOD = "theme_mood"
+    THEME_SCENARIO = "theme_scenario"
+
+
 class PassageSource(StrEnum):
     """Where the text of a ``LyricPassage`` was taken from."""
 
@@ -339,6 +348,21 @@ class StrictModel(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class RetrievalQuery(StrictModel):
+    """One search to run for a playlist request.
+
+    Attributes:
+        kind: Which part of the request the text is built from.
+        text: What the songs should be about, with single spaces between words.
+        preferred_artists: Artists whose songs the search should lift; empty
+            when the request names none.
+    """
+
+    kind: QueryKind
+    text: NonBlankStr
+    preferred_artists: list[NonBlankStr] = Field(default_factory=list)
 
 
 class SongSummary(StrictModel):

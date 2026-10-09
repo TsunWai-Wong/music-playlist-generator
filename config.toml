@@ -33,3 +33,7 @@ semantic_preferred_artist_boost = 0.05
 # How hybrid retrieval merges the full-text and semantic rankings. 60 is the
 # constant from the original Reciprocal Rank Fusion paper.
 rrf_k = 60
+
+# Most search queries built from one playlist request: the theme alone, with the
+# mood, and with the scenario.
+query_plan_max_count = 3

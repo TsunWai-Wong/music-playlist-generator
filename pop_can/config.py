@@ -100,6 +100,9 @@ class Settings(BaseSettings):
         rrf_k: Constant of Reciprocal Rank Fusion, which merges the full-text
             and semantic rankings. Larger values flatten the difference between
             ranks.
+        query_plan_max_count: Most search queries built from one playlist
+            request. When the request would give more, the later ones are
+            dropped and the theme query is always kept.
         phoenix_collector_endpoint: OpenTelemetry collector (Phoenix) URL.
     """
 
@@ -144,6 +147,8 @@ class Settings(BaseSettings):
     semantic_preferred_artist_boost: float = Field(gt=0, allow_inf_nan=False)
 
     rrf_k: int = Field(ge=1)
+
+    query_plan_max_count: int = Field(ge=1)
 
     phoenix_collector_endpoint: NonBlankStr = "http://localhost:6006"
 
