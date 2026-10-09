@@ -15,12 +15,20 @@ several queries found is one candidate that keeps what each query reported, and
 the pool is cut to a configured size by a rule that does not depend on the
 order in which results arrive. ``docs/CANDIDATE_POOL_EXAMPLE.md`` walks through
 an example.
+
+``CandidateRetriever`` is what the rest of the application uses: it builds the
+searches from ``Settings``, builds the pool, and gives a song that only the
+semantic search found its full lyrics as its one passage, because vector search
+cannot say which part of a song matched.
 """
 
 from collections.abc import Sequence
 from itertools import zip_longest
+from typing import Self
 
+from pop_can.catalog.song_repository import SongRepository
 from pop_can.config import Settings
+from pop_can.db.database import Database
 from pop_can.playlist.models import (
     LyricPassage,
     PassageSource,
@@ -30,7 +38,10 @@ from pop_can.playlist.models import (
     RetrievalQuery,
     SongCandidate,
 )
+from pop_can.search.embedder import Embedder
 from pop_can.search.hybrid_search import HybridSearch
+from pop_can.search.text_search import TextSearch
+from pop_can.search.vector_search import VectorSearch
 
 QueryResult = tuple[RetrievalQuery, Sequence[SongCandidate]]
 
@@ -250,3 +261,76 @@ def build_candidate_pool(
     return merge_query_results(
         results, settings.candidate_pool_max, settings.passage_max_count
     )
+
+
+class CandidateRetriever:
+    """Retrieves the candidate songs for a playlist request."""
+
+    searcher: HybridSearch
+    songs: SongRepository
+    settings: Settings
+
+    def __init__(
+        self, searcher: HybridSearch, songs: SongRepository, settings: Settings
+    ) -> None:
+        """Store what retrieval needs.
+
+        Args:
+            searcher: The hybrid search to run each query on.
+            songs: Where to read the lyrics of songs that only the semantic
+                search found.
+            settings: Settings that supply the query, pool, passage and boost
+                limits.
+        """
+        self.searcher = searcher
+        self.songs = songs
+        self.settings = settings
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> Self:
+        """Build a retriever on the services that ``settings`` names.
+
+        Loads the embedding model, so build one retriever and reuse it.
+
+        Args:
+            settings: The application settings.
+
+        Returns:
+            A retriever using Elasticsearch, PostgreSQL and the embedding model.
+        """
+        database = Database(
+            None
+            if settings.database_url is None
+            else settings.database_url.get_secret_value()
+        )
+        searcher = HybridSearch(
+            TextSearch(settings.elasticsearch_url, settings.elasticsearch_index),
+            VectorSearch(Embedder(), database),
+            settings.rrf_k,
+        )
+        return cls(searcher, SongRepository(database), settings)
+
+    def retrieve(self, request: PlaylistRequest) -> list[SongCandidate]:
+        """Retrieve the candidate pool for a request.
+
+        The pool is built by ``build_candidate_pool``. A song that no query
+        found by full-text search has no passages, so its full lyrics become its
+        one passage; a song without lyrics keeps none.
+
+        Args:
+            request: The validated playlist request.
+
+        Returns:
+            At most ``candidate_pool_max`` candidates, best pool score first.
+        """
+        pool = build_candidate_pool(request, self.searcher, self.settings)
+        for candidate in pool:
+            if all(hit.signals.text_rank is None for hit in candidate.hits):
+                lyric = self.songs.get_song(candidate.song.song_id).lyric
+                if lyric:
+                    candidate.passages = [
+                        LyricPassage(
+                            passage_id="p1", source=PassageSource.LYRIC, text=lyric
+                        )
+                    ]
+        return pool

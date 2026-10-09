@@ -453,7 +453,9 @@ class SongCandidate(StrictModel):
     Attributes:
         song: The song itself.
         signals: How the searches found it.
-        passages: Short evidence passages; never the full lyrics.
+        passages: Short evidence passages. Only a song that no full-text
+            search found carries its full lyrics instead (see
+            ``CandidateRetriever``).
         hits: How each query found the song, in query order; at most one per
             kind. Empty unless the candidate comes from the pool.
         pool_score: The sum of the hits' ``fused_score``, which is Reciprocal
