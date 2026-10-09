@@ -29,3 +29,7 @@ passage_max_length = 200
 # whose values for nearby songs differ by hundredths.
 preferred_artist_boost = 5.0
 semantic_preferred_artist_boost = 0.05
+
+# How hybrid retrieval merges the full-text and semantic rankings. 60 is the
+# constant from the original Reciprocal Rank Fusion paper.
+rrf_k = 60

@@ -189,12 +189,3 @@ def test_artist_options_do_not_change_the_rest_of_the_request() -> None:
 def test_search_with_preferred_singers_but_no_boost_is_an_error() -> None:
     with pytest.raises(ValueError, match="preferred_boost"):
         search_body(preferred_singers=PREFERRED)
-
-
-def test_legacy_text_search_sends_no_artist_clauses() -> None:
-    text_search, fake = make_search()
-
-    text_search.text_search(QUERY, num_results=5)
-
-    [(_, body)] = fake.requests
-    assert body["query"] == UNFILTERED_QUERY

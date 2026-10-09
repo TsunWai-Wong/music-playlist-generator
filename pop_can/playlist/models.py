@@ -383,7 +383,10 @@ class RetrievalSignals(StrictModel):
             to rank the song in the vector results; ``None`` if nothing was
             added. A song can outrank one with a higher ``semantic_score``
             only by this much.
-        fused_score: Reciprocal Rank Fusion score over both rankings.
+        fused_score: Reciprocal Rank Fusion score: the sum of
+            ``1 / (rrf_k + rank)`` over the rankings that found the song, with
+            ranks counted from 1. It uses ``text_rank`` and ``semantic_rank``,
+            not the raw scores.
     """
 
     text_score: FiniteFloat | None = None

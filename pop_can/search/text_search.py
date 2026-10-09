@@ -334,7 +334,6 @@ class TextSearch:
         hits = self._traced_hits(
             query,
             num_results,
-            source_excludes=["lyric"],
             highlight=build_highlight(max_passages, max_passage_length),
             preferred_singers=preferred_singers,
             preferred_boost=preferred_boost,
@@ -345,46 +344,11 @@ class TextSearch:
             for rank, hit in enumerate(hits, start=1)
         ]
 
-    def text_search(self, query: str, num_results: int = 5) -> list[dict]:
-        """Full-text search returning whole documents, best matches first.
-
-        Kept for ``HybridSearch`` and ``SearchTools``, which still work on
-        documents and read the lyric from them. Unlike ``search`` it returns
-        every field, lyrics included, and drops the scores. New code should call
-        ``search``.
-        """
-        hits = self._traced_hits(
-            query, num_results, source_excludes=[], highlight=None
-        )
-        return [hit["_source"] for hit in hits]
-
-    def get_by_ids(self, ids: list[int]) -> list[dict]:
-        """Fetch whole songs by id, in the order they were asked for.
-
-        The index is keyed by song id, so this is a direct lookup rather than
-        a search — it is how a shortlist of candidates becomes full lyrics.
-        Ids that do not exist are simply absent from the result.
-        """
-        if not ids:
-            return []
-
-        with tracer.start_as_current_span(
-            "get_by_ids", openinference_span_kind="retriever"
-        ) as span:
-            span.set_input(", ".join(str(song_id) for song_id in ids))
-            response = self.es_client.mget(
-                index=self.index_name, ids=[str(song_id) for song_id in ids]
-            )
-            documents = [doc["_source"] for doc in response["docs"] if doc["found"]]
-            set_documents(span, documents)
-            return documents
-
     def _traced_hits(
         self,
         query: str,
         num_results: int,
-        source_excludes: list[str],
-        highlight: dict[str, Any] | None,
+        highlight: dict[str, Any],
         preferred_singers: list[str] | None = None,
         preferred_boost: float | None = None,
         avoided_singers: list[str] | None = None,
@@ -394,10 +358,7 @@ class TextSearch:
         Args:
             query: What the songs should be about.
             num_results: Most hits to return.
-            source_excludes: Fields Elasticsearch should leave out of each
-                hit's ``_source``.
-            highlight: The ``highlight`` part of the request, or ``None`` to
-                ask for no highlighting.
+            highlight: The ``highlight`` part of the request.
             preferred_singers: Singers whose songs should rank higher.
             preferred_boost: Score added to a song by a preferred singer.
             avoided_singers: Singers whose songs must not be returned.
@@ -413,7 +374,6 @@ class TextSearch:
             hits = self._query_elasticsearch(
                 query,
                 num_results,
-                source_excludes,
                 highlight,
                 preferred_singers,
                 preferred_boost,
@@ -430,20 +390,20 @@ class TextSearch:
         self,
         query: str,
         num_results: int,
-        source_excludes: list[str],
-        highlight: dict[str, Any] | None,
+        highlight: dict[str, Any],
         preferred_singers: list[str] | None = None,
         preferred_boost: float | None = None,
         avoided_singers: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Send the full-text query to Elasticsearch.
 
+        The lyric is always left out of each hit's ``_source``; a hit carries
+        highlighted passages instead.
+
         Args:
             query: What the songs should be about.
             num_results: Most hits to return.
-            source_excludes: Fields to leave out of each hit's ``_source``.
-            highlight: The ``highlight`` part of the request, or ``None`` to
-                leave it out.
+            highlight: The ``highlight`` part of the request.
             preferred_singers: Singers whose songs should rank higher.
             preferred_boost: Score added to a song by a preferred singer.
             avoided_singers: Singers whose songs must not be returned.
@@ -453,7 +413,8 @@ class TextSearch:
         """
         search_query = {
             "size": num_results,
-            "_source": {"excludes": source_excludes},
+            "_source": {"excludes": ["lyric"]},
+            "highlight": highlight,
             "query": {
                 "bool": {
                     "must": {
@@ -469,8 +430,6 @@ class TextSearch:
                 }
             }
         }
-        if highlight is not None:
-            search_query["highlight"] = highlight
         response = self.es_client.search(
             index=self.index_name,
             body=search_query,

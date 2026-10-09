@@ -205,16 +205,3 @@ def test_query_asks_for_the_requested_number_of_results() -> None:
         "fields": ["lyric^4", "song_name"],
         "type": "best_fields",
     }
-
-
-def test_text_search_still_returns_whole_documents_with_lyrics() -> None:
-    hit = make_hit()
-    text_search, fake = make_search([hit])
-
-    documents = text_search.text_search(QUERY, num_results=5)
-
-    assert documents == [hit["_source"]]
-    assert documents[0]["lyric"] == LYRIC
-    [(_, body)] = fake.requests
-    assert body["_source"] == {"excludes": []}
-    assert "highlight" not in body

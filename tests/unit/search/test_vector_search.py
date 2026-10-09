@@ -347,26 +347,6 @@ def test_search_without_options_is_the_plain_nearest_songs_query() -> None:
     assert statement.rstrip().endswith(OUTER_ORDER)
 
 
-def test_legacy_vector_search_runs_the_plain_query_and_keeps_the_row_order() -> None:
-    rows = [make_row(song_id=30), make_row(song_id=10), make_row(song_id=20)]
-    vector_search, session, _ = make_search(rows)
-
-    results = vector_search.vector_search(QUERY, num_results=3)
-
-    assert [row["id"] for row in results] == [30, 10, 20]
-    assert [row["score"] for row in results] == [0.8125, 0.8125, 0.8125]
-    assert session.statements == [build_nearest_songs_sql(False, False)]
-    assert set(session.params[0]) == BASE_PARAMETERS
-
-
-def test_legacy_vector_search_defaults_to_five_results() -> None:
-    vector_search, session, _ = make_search([])
-
-    vector_search.vector_search(QUERY)
-
-    assert session.params[0]["num_results"] == 5
-
-
 @pytest.mark.parametrize(("boosted", "avoids"), OPTION_COMBINATIONS)
 def test_every_placeholder_has_a_parameter_and_every_parameter_a_placeholder(
     boosted: bool, avoids: bool

@@ -97,6 +97,9 @@ class Settings(BaseSettings):
             only, to a song in the vector search when one of its singers is a
             preferred artist. It is far smaller than ``preferred_artist_boost``
             because cosine scores of nearby songs differ by hundredths.
+        rrf_k: Constant of Reciprocal Rank Fusion, which merges the full-text
+            and semantic rankings. Larger values flatten the difference between
+            ranks.
         phoenix_collector_endpoint: OpenTelemetry collector (Phoenix) URL.
     """
 
@@ -139,6 +142,8 @@ class Settings(BaseSettings):
 
     preferred_artist_boost: float = Field(gt=0, allow_inf_nan=False)
     semantic_preferred_artist_boost: float = Field(gt=0, allow_inf_nan=False)
+
+    rrf_k: int = Field(ge=1)
 
     phoenix_collector_endpoint: NonBlankStr = "http://localhost:6006"
 

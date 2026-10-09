@@ -303,22 +303,6 @@ class VectorSearch:
         )
         return [candidate_from_row(row, rank) for rank, row in enumerate(rows, start=1)]
 
-    def vector_search(self, query: str, num_results: int = 5) -> list[dict[str, Any]]:
-        """Semantic search returning plain rows, best matches first.
-
-        Kept for ``HybridSearch``, which still works on dictionaries. Unlike
-        ``search`` it takes no artist options and keeps no ranks. New code
-        should call ``search``.
-
-        Args:
-            query: What the songs should be about.
-            num_results: Most songs to return.
-
-        Returns:
-            One row per song, with its ``score`` (cosine similarity).
-        """
-        return self._traced_rows(query, num_results)
-
     def _traced_rows(
         self,
         query: str,
