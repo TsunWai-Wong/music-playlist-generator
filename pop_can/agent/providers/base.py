@@ -9,9 +9,8 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from modules.agent.src.tool_registry import ToolSchema
-
 from ..models import Usage
+from ..tool_registry import ToolSchema
 
 
 # Seconds before a request is abandoned. Defined here rather than on either

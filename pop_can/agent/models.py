@@ -17,6 +17,11 @@ from pydantic import BaseModel, ConfigDict, Field
 class Usage(BaseModel):
     """Token counts reported for one model call.
 
+    Reported by the provider's API rather than estimated locally, so they are
+    the numbers that were actually billed. Providers name them differently
+    (input/output, prompt/completion, prompt/candidates); an implementation
+    maps its own names onto these three.
+
     Attributes:
         input_tokens: Tokens in the system text and the prompt.
         output_tokens: Tokens in the generated response.

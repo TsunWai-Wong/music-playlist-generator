@@ -19,8 +19,8 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel
 
-from modules.agent.src.tool_registry import ToolSchema
-
+from ..models import StructuredResponse
+from ..tool_registry import ToolSchema
 from .base import (
     DEFAULT_TIMEOUT,
     ChatResponse,
@@ -29,6 +29,7 @@ from .base import (
     UnsupportedFile,
     Usage,
 )
+from .errors import StructuredOutputError
 
 
 DEFAULT_MODEL = "gemini-2.5-flash"
@@ -98,6 +99,50 @@ class GeminiProvider:
             config=types.GenerateContentConfig(**config) if config else None,
         )
         return self._to_chat_response(response)
+
+    def generate[T: BaseModel](
+        self,
+        system: str,
+        prompt: str,
+        response_model: type[T],
+        *,
+        model: str | None,
+        timeout: float,
+    ) -> StructuredResponse[T]:
+        """Generate one response and validate it as ``response_model``.
+
+        Args:
+            system: The system text.
+            prompt: The user text.
+            response_model: The Pydantic model the response must match.
+            model: The model to use, or ``None`` for this provider's default.
+            timeout: Seconds to wait for Gemini before giving up.
+
+        Returns:
+            The validated response with the model that answered and its usage.
+
+        Raises:
+            StructuredOutputError: If the response is empty or does not match
+                ``response_model``.
+        """
+        from google.genai import types
+
+        selected_model = model or self.default_model
+        response = self.client.models.generate_content(
+            model=selected_model,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                system_instruction=system,
+                response_mime_type="application/json",
+                response_schema=response_model,
+                http_options=types.HttpOptions(timeout=int(timeout * 1000)),
+            ),
+        )
+        return StructuredResponse(
+            output=self._to_output(response, response_model),
+            model=selected_model,
+            usage=self._to_usage(getattr(response, "usage_metadata", None)),
+        )
 
     # -- outbound ------------------------------------------------------------
 
@@ -217,15 +262,38 @@ class GeminiProvider:
         return ChatResponse(
             text="".join(texts) or None,
             tool_calls=tool_calls,
-            usage=Usage(
-                # prompt/candidates, where Chat Completions says
-                # prompt/completion and the Responses API said input/output.
-                input_tokens=getattr(meta, "prompt_token_count", 0) or 0,
-                output_tokens=getattr(meta, "candidates_token_count", 0) or 0,
-                total_tokens=getattr(meta, "total_token_count", 0) or 0,
-            )
-            if meta
-            else None,
+            usage=GeminiProvider._to_usage(meta),
             parsed=getattr(response, "parsed", None),
             raw=response,
         )
+
+    @staticmethod
+    def _to_usage(meta: Any) -> Usage | None:
+        """Map Gemini's usage metadata onto the neutral Usage, if it came."""
+        if not meta:
+            return None
+        return Usage(
+            # prompt/candidates, where Chat Completions says
+            # prompt/completion and the Responses API said input/output.
+            input_tokens=getattr(meta, "prompt_token_count", 0) or 0,
+            output_tokens=getattr(meta, "candidates_token_count", 0) or 0,
+            total_tokens=getattr(meta, "total_token_count", 0) or 0,
+        )
+
+    @staticmethod
+    def _to_output[T: BaseModel](response: Any, response_model: type[T]) -> T:
+        """Validate the SDK's parsed object, or else the response's JSON text."""
+        parsed = getattr(response, "parsed", None)
+        if isinstance(parsed, response_model):
+            return parsed
+        text = getattr(response, "text", None)
+        if not text:
+            raise StructuredOutputError(
+                f"Gemini returned no {response_model.__name__} output"
+            )
+        try:
+            return response_model.model_validate_json(text)
+        except ValueError as error:
+            raise StructuredOutputError(
+                f"Gemini output did not match {response_model.__name__}"
+            ) from error

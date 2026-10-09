@@ -28,6 +28,10 @@ class ErrorClass(Enum):
     PERMANENT = "permanent"
 
 
+class StructuredOutputError(ValueError):
+    """A provider's output did not match the Pydantic model that was asked for."""
+
+
 # Checked first: a class name is exact where a message is a guess. Matching the
 # name rather than the type keeps this module free of any provider SDK import,
 # and separates pairs no message could — the SDK's PermissionDeniedError means
@@ -37,10 +41,14 @@ _BY_TYPE = {
     "APITimeoutError": ErrorClass.TRANSIENT,
     "ConnectionError": ErrorClass.TRANSIENT,
     "InternalServerError": ErrorClass.TRANSIENT,
-    # Malformed tool arguments or output that missed its schema. Both come from
-    # sampling, and sampling again is the cheapest thing that fixes them.
-    "JSONDecodeError": ErrorClass.TRANSIENT,
-    "ValidationError": ErrorClass.TRANSIENT,
+    # httpx's base class for timeouts, refused or dropped connections and
+    # protocol errors. The Gemini SDK lets these through unwrapped.
+    "TransportError": ErrorClass.TRANSIENT,
+    # Output that missed its schema is a prompt or schema bug that every retry
+    # would repeat while billing for it, so it is surfaced, not retried.
+    "JSONDecodeError": ErrorClass.PERMANENT,
+    "StructuredOutputError": ErrorClass.PERMANENT,
+    "ValidationError": ErrorClass.PERMANENT,
     "TimeoutError": ErrorClass.TRANSIENT,
     "AuthenticationError": ErrorClass.UNAVAILABLE,
     "NotFoundError": ErrorClass.UNAVAILABLE,
@@ -99,12 +107,6 @@ _BY_MESSAGE = (
             "connection",
             "temporarily",
             "try again",
-            "invalid json",
-            "failed to parse",
-            "malformed",
-            "unknown tool",
-            "missing required",
-            "unexpected argument",
         ),
     ),
 )
@@ -113,13 +115,16 @@ _BY_MESSAGE = (
 def classify_error(error: Exception) -> ErrorClass:
     """Decide what to do about one failed model call.
 
-    Three sources of evidence, strongest first: the exception's class name, its
-    HTTP status, then its message. Anything matching none of them is treated as
-    permanent — better to surface a bug than to spend the whole chain on it.
+    Three sources of evidence, strongest first: the exception's class name (or
+    that of a parent class, so one entry covers a family such as httpx's
+    timeouts), its HTTP status, then its message. Anything matching none of them
+    is treated as permanent — better to surface a bug than to spend the whole
+    chain on it.
     """
-    by_type = _BY_TYPE.get(type(error).__name__)
-    if by_type is not None:
-        return by_type
+    for error_type in type(error).__mro__:
+        by_type = _BY_TYPE.get(error_type.__name__)
+        if by_type is not None:
+            return by_type
 
     status = getattr(error, "status_code", None) or getattr(error, "code", None)
     if isinstance(status, int) and status in _BY_STATUS:
