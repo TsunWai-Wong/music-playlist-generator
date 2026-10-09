@@ -323,6 +323,14 @@ class IssueCode(StrEnum):
     ARTIST_CAP_EXCEEDED = "artist_cap_exceeded"
 
 
+class SimilarSongsStatus(StrEnum):
+    """What a search for songs similar to a seed song came back with."""
+
+    FOUND = "found"
+    SEED_NOT_FOUND = "seed_not_found"
+    SEED_NOT_EMBEDDED = "seed_not_embedded"
+
+
 class StrictModel(BaseModel):
     """Base for the workflow's data models.
 
@@ -427,6 +435,29 @@ class SongCandidate(StrictModel):
         if repeated:
             raise ValueError(f"Passage IDs must be unique, repeated: {repeated}")
         return self
+
+
+class SimilarSongs(StrictModel):
+    """The songs found to be similar to one seed song.
+
+    A candidate's ``semantic_score`` and ``semantic_rank`` measure its
+    similarity to the seed song's embedding, not to a search query. Keep these
+    candidates apart from query-based ones when merging signals by song.
+
+    Attributes:
+        seed_song_id: The song the search started from.
+        status: ``FOUND`` if the seed has an embedding to compare against.
+            ``SEED_NOT_FOUND`` if the catalog has no such song, and
+            ``SEED_NOT_EMBEDDED`` if it has one with no embedding, for example
+            because it has no lyric or description.
+        candidates: The most similar songs, best first, never including the
+            seed. Empty unless ``status`` is ``FOUND``; a ``FOUND`` result can
+            still be empty when no other song qualifies.
+    """
+
+    seed_song_id: int
+    status: SimilarSongsStatus
+    candidates: list[SongCandidate] = Field(default_factory=list)
 
 
 class EvaluationScores(StrictModel):

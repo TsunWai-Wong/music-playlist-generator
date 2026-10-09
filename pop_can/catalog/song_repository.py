@@ -15,6 +15,10 @@ returning an empty song, so a missing song cannot be mistaken for a real one.
 An artist name typed by a person is turned into the artist's id with
 ``find_artist_id``. The match is exact, so a name that is not in the catalog
 gives ``None`` rather than a guess.
+
+``get_embedding`` reads the vector stored for a song under one embedding model.
+A song that exists but has none gives ``None``, which is not an error: a song
+with no lyric or description is never embedded.
 """
 
 from datetime import datetime
@@ -54,6 +58,14 @@ WHERE s.id = %(song_id)s
 
 FIND_ARTIST_ID_SQL = """
 SELECT id FROM curated.artists WHERE name = %(name)s
+"""
+
+GET_EMBEDDING_SQL = """
+SELECT e.embedding::real[] AS embedding
+FROM curated.songs s
+LEFT JOIN curated.song_embeddings e
+       ON e.song_id = s.id AND e.model_name = %(model_name)s
+WHERE s.id = %(song_id)s
 """
 
 
@@ -195,3 +207,29 @@ class SongRepository:
                 cur.execute(FIND_ARTIST_ID_SQL, {"name": trimmed})
                 row = cur.fetchone()
         return None if row is None else int(row["id"])
+
+    def get_embedding(self, song_id: int, model_name: str) -> list[float] | None:
+        """Fetch the vector stored for one song under one embedding model.
+
+        Args:
+            song_id: The song's id in the curated catalog.
+            model_name: The embedding model the vector must come from. Vectors
+                of different models are not comparable.
+
+        Returns:
+            The vector, or ``None`` if the song exists but has no vector for
+            that model.
+
+        Raises:
+            SongNotFoundError: If the catalog has no song with that id.
+        """
+        with self._database as conn:
+            conn.read_only = True
+            with conn.cursor(row_factory=dict_row) as cur:
+                cur.execute(
+                    GET_EMBEDDING_SQL, {"song_id": song_id, "model_name": model_name}
+                )
+                row = cur.fetchone()
+        if row is None:
+            raise SongNotFoundError(song_id)
+        return row["embedding"]

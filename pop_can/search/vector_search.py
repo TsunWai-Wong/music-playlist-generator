@@ -3,9 +3,16 @@ from collections.abc import Iterable, Mapping
 from string import Template
 from typing import Any
 
+from pop_can.catalog import SongNotFoundError, SongRepository
 from pop_can.db.database import Database
 from pop_can.monitoring import get_tracer, set_documents
-from pop_can.playlist.models import RetrievalSignals, SongCandidate, SongSummary
+from pop_can.playlist.models import (
+    RetrievalSignals,
+    SimilarSongs,
+    SimilarSongsStatus,
+    SongCandidate,
+    SongSummary,
+)
 from pop_can.search.embedder import MODEL_NAME, Embedder
 from pop_can.search.utils import clean_names
 
@@ -39,10 +46,12 @@ AVOIDED_FILTER_SQL = "\n      AND NOT " + SINGER_MATCH_SQL.substitute(
     names="avoided_singers"
 )
 
+SEED_FILTER_SQL = "\n      AND e.song_id <> %(excluded_song_id)s"
+
 # Fetch the nearest neighbours first and join their metadata afterwards, so the
 # distance scan runs over the narrow embeddings table and the artist join only
-# touches the handful of rows actually being returned. Both artist options act
-# inside ``nearest`` so that they apply before ``LIMIT``.
+# touches the handful of rows actually being returned. The artist options and
+# the excluded song act inside ``nearest`` so that they apply before ``LIMIT``.
 NEAREST_SONGS_SQL = Template(
     """
 WITH nearest AS (
@@ -50,7 +59,7 @@ WITH nearest AS (
            1 - ($distance) AS score,
            $boost AS boost
     FROM curated.song_embeddings e
-    WHERE e.model_name = %(model_name)s$avoided_filter
+    WHERE e.model_name = %(model_name)s$seed_filter$avoided_filter
     ORDER BY $order_by
     LIMIT %(num_results)s
 )
@@ -75,7 +84,9 @@ ORDER BY n.score + n.boost DESC
 )
 
 
-def build_nearest_songs_sql(boosted: bool, avoids: bool) -> str:
+def build_nearest_songs_sql(
+    boosted: bool, avoids: bool, excludes_song: bool = False
+) -> str:
     """Assemble the nearest-songs statement for the artist options in use.
 
     Only constant fragments are joined, never caller text: singer names and the
@@ -88,6 +99,8 @@ def build_nearest_songs_sql(boosted: bool, avoids: bool) -> str:
             then needs ``preferred_singers`` and ``preferred_boost``.
         avoids: Whether songs by avoided singers are left out. The statement
             then needs ``avoided_singers``.
+        excludes_song: Whether one song is left out, however close it is.
+            The statement then needs ``excluded_song_id``.
 
     Returns:
         The SQL, with ``query_vector``, ``model_name`` and ``num_results``
@@ -99,6 +112,7 @@ def build_nearest_songs_sql(boosted: bool, avoids: bool) -> str:
     return NEAREST_SONGS_SQL.substitute(
         distance=DISTANCE_SQL,
         boost=PREFERRED_BOOST_SQL if boosted else "0",
+        seed_filter=SEED_FILTER_SQL if excludes_song else "",
         avoided_filter=AVOIDED_FILTER_SQL if avoids else "",
         order_by=order_by,
     )
@@ -122,6 +136,7 @@ def build_nearest_songs_query(
     preferred_singers: list[str] | None,
     preferred_boost: float | None,
     avoided_singers: list[str] | None,
+    excluded_song_id: int | None = None,
 ) -> tuple[str, dict[str, object]]:
     """Build the statement and parameters for one nearest-songs search.
 
@@ -140,6 +155,8 @@ def build_nearest_songs_query(
             a preferred singer. Required when there are preferred singers, and
             ignored otherwise.
         avoided_singers: Singers whose songs must not be returned.
+        excluded_song_id: A song that must not be returned, left out before
+            the limit is applied.
 
     Returns:
         The SQL and the parameters it binds. Parameters for an option that is
@@ -162,7 +179,12 @@ def build_nearest_songs_query(
         parameters["preferred_boost"] = preferred_boost
     if avoided:
         parameters["avoided_singers"] = avoided
-    return build_nearest_songs_sql(bool(preferred), bool(avoided)), parameters
+    if excluded_song_id is not None:
+        parameters["excluded_song_id"] = excluded_song_id
+    statement = build_nearest_songs_sql(
+        bool(preferred), bool(avoided), excluded_song_id is not None
+    )
+    return statement, parameters
 
 
 def candidate_from_row(row: Mapping[str, Any], rank: int) -> SongCandidate:
@@ -202,6 +224,7 @@ class VectorSearch:
 
     embedder: Embedder
     db: Database
+    songs: SongRepository
 
     def __init__(self, embedder: Embedder, db: Database | None = None) -> None:
         """Store what a search needs.
@@ -213,6 +236,7 @@ class VectorSearch:
         """
         self.embedder = embedder
         self.db = db if db is not None else Database()
+        self.songs = SongRepository(self.db)
 
     def embedd_documents(self) -> int:
         """Embed every song that still needs a vector, and store it.
@@ -243,6 +267,8 @@ class VectorSearch:
         scan. A search with avoided singers does use the index, but postgres
         applies that filter to the rows the index returns, so it can return
         fewer songs than asked for unless ``hnsw.iterative_scan`` is enabled.
+        Leaving out the seed song in ``get_similar_songs`` is filtered the
+        same way.
         """
         with self.db as conn:
             with conn.cursor() as cur:
@@ -303,6 +329,67 @@ class VectorSearch:
         )
         return [candidate_from_row(row, rank) for rank, row in enumerate(rows, start=1)]
 
+    def get_similar_songs(
+        self,
+        song_id: int,
+        num_results: int,
+        avoided_singers: list[str] | None = None,
+    ) -> SimilarSongs:
+        """Find the songs whose embeddings are nearest to a seed song's.
+
+        The seed's stored embedding is the query, so nothing is encoded. The
+        seed is left out in the database before the limit is applied, so the
+        result holds ``num_results`` other songs when that many qualify. Each
+        candidate's ``semantic_score`` is its cosine similarity to the seed and
+        ``semantic_rank`` its position among the neighbours; they say nothing
+        about any search query. Singers are matched as in ``search``.
+
+        A seed that is not in the catalog, or that has no embedding, is not an
+        error: the result says so in its status and has no candidates, and no
+        search is run.
+
+        Args:
+            song_id: The seed song.
+            num_results: Most songs to return.
+            avoided_singers: Singers whose songs must not be returned.
+
+        Returns:
+            The seed's id, what became of the search, and the similar songs
+            best first.
+        """
+        with tracer.start_as_current_span(
+            "similar_songs", openinference_span_kind="retriever"
+        ) as span:
+            span.set_input(f"songs similar to song {song_id}")
+            span.set_attribute("retriever.num_results", num_results)
+            try:
+                seed_vector = self.songs.get_embedding(song_id, MODEL_NAME)
+            except SongNotFoundError:
+                logger.warning("Similar songs: no song with id %s.", song_id)
+                return SimilarSongs(
+                    seed_song_id=song_id, status=SimilarSongsStatus.SEED_NOT_FOUND
+                )
+            if seed_vector is None:
+                logger.warning("Similar songs: song %s has no embedding.", song_id)
+                return SimilarSongs(
+                    seed_song_id=song_id, status=SimilarSongsStatus.SEED_NOT_EMBEDDED
+                )
+            rows = self._query_postgres(
+                seed_vector,
+                num_results,
+                avoided_singers=avoided_singers,
+                excluded_song_id=song_id,
+            )
+            set_documents(span, rows, scores=[row["score"] for row in rows])
+            candidates = [
+                candidate_from_row(row, rank) for rank, row in enumerate(rows, start=1)
+            ]
+            return SimilarSongs(
+                seed_song_id=song_id,
+                status=SimilarSongsStatus.FOUND,
+                candidates=candidates,
+            )
+
     def _traced_rows(
         self,
         query: str,
@@ -347,6 +434,7 @@ class VectorSearch:
         preferred_singers: list[str] | None = None,
         preferred_boost: float | None = None,
         avoided_singers: list[str] | None = None,
+        excluded_song_id: int | None = None,
     ) -> list[dict[str, Any]]:
         """Return the nearest songs to an already-encoded query vector.
 
@@ -361,6 +449,7 @@ class VectorSearch:
             preferred_boost: Cosine similarity added, for ranking only, to a
                 song by a preferred singer.
             avoided_singers: Singers whose songs must not be returned.
+            excluded_song_id: A song that must not be returned.
 
         Returns:
             The rows, best match first.
@@ -371,6 +460,7 @@ class VectorSearch:
             preferred_singers,
             preferred_boost,
             avoided_singers,
+            excluded_song_id,
         )
         with self.db as conn:
             with conn.cursor() as cur:
