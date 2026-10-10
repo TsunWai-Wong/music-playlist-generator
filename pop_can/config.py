@@ -6,6 +6,7 @@ tests and tools can construct their own without touching shared state.
 """
 
 from enum import StrEnum
+from itertools import pairwise
 from typing import Annotated, Self
 
 from pydantic import Field, SecretStr, StringConstraints, model_validator
@@ -88,6 +89,10 @@ class Settings(BaseSettings):
             characters.
         request_list_max_items: Most entries allowed in each request list
             (moods, preferred artists, avoid artists, avoid terms).
+        form_variability_levels: Variability for each position of the form's
+            slider, counted from 1, so the slider accepts whole numbers from 1
+            to the length of this list. Ascending, within the request
+            variability range.
         passage_max_count: Most evidence passages kept for one song, across
             lyric and description.
         passage_max_length: Longest evidence passage, in characters.
@@ -103,6 +108,11 @@ class Settings(BaseSettings):
         query_plan_max_count: Most search queries built from one playlist
             request. When the request would give more, the later ones are
             dropped and the theme query is always kept.
+        match_min_overall: Lowest overall score, from 0 to 1, at which an
+            evaluated song counts as a match for the request.
+        match_min_dimension: Lowest score, from 0 to 1, that every dimension the
+            request asked about (theme, mood, scenario, artist preference) may
+            have for an evaluated song to count as a match.
         phoenix_collector_endpoint: OpenTelemetry collector (Phoenix) URL.
     """
 
@@ -139,6 +149,7 @@ class Settings(BaseSettings):
     request_variability_default: float = Field(allow_inf_nan=False)
     request_text_max_length: int = Field(ge=1)
     request_list_max_items: int = Field(ge=1)
+    form_variability_levels: list[float] = Field(min_length=1)
 
     passage_max_count: int = Field(ge=1)
     passage_max_length: int = Field(ge=1)
@@ -149,6 +160,9 @@ class Settings(BaseSettings):
     rrf_k: int = Field(ge=1)
 
     query_plan_max_count: int = Field(ge=1)
+
+    match_min_overall: float = Field(ge=0, le=1, allow_inf_nan=False)
+    match_min_dimension: float = Field(ge=0, le=1, allow_inf_nan=False)
 
     phoenix_collector_endpoint: NonBlankStr = "http://localhost:6006"
 
@@ -205,8 +219,8 @@ class Settings(BaseSettings):
 
         Every problem is collected into a single error that names the
         environment variables involved. The rules are: each minimum is at most
-        its maximum, and the default variability lies between its minimum and
-        maximum.
+        its maximum, the default variability lies between its minimum and
+        maximum, and the form's variability levels ascend within that range.
 
         Returns:
             The validated settings.
@@ -232,6 +246,17 @@ class Settings(BaseSettings):
         if not default_in_range:
             problems.append(
                 "REQUEST_VARIABILITY_DEFAULT must be between "
+                "REQUEST_VARIABILITY_MIN and REQUEST_VARIABILITY_MAX"
+            )
+        levels = self.form_variability_levels
+        levels_in_range = all(
+            self.request_variability_min <= level <= self.request_variability_max
+            for level in levels
+        )
+        levels_ascending = all(low < high for low, high in pairwise(levels))
+        if not (levels_in_range and levels_ascending):
+            problems.append(
+                "FORM_VARIABILITY_LEVELS must be ascending and lie between "
                 "REQUEST_VARIABILITY_MIN and REQUEST_VARIABILITY_MAX"
             )
 

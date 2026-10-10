@@ -387,10 +387,10 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 ### PL-029 — Define song-evaluation output and prompt
 
 - **Purpose:** Make “good match” measurable and machine-readable.
-- **Do:** Define theme, mood, scenario, artist preference, overall score, match boolean, short reason, and evidence passage IDs. Write a prompt that forbids unsupported lyric claims.
-- **Files to amend/create:** `pop_can/playlist/models.py`, `pop_can/playlist/prompts/song_evaluator.txt`, and `tests/unit/playlist/test_evaluation_models.py`.
-- **Archive:** Evaluator schema, prompt, and validation tests for score ranges and evidence references.
-- **Verify:** Invalid scores and unknown passage IDs are rejected; a valid example parses without free-form JSON handling.
+- **Do:** Define what the Strands decider is sent and returns for one song. The request is sent as `state` (the request, the song and its passages) with one guiding question each for theme, mood, scenario and overall, each rated against five levels of agreement (a `score` question); the answer is where the song falls between the levels, which code turns into a 0–1 score (0 is the lowest level, 1 the highest). The artist preference is computed in code from the singers. Code, not the model, derives `match` from the scores with `match_min_overall` and `match_min_dimension` in `config.toml`, so the limits can change without evaluating again. The decider returns no reason or evidence IDs, so `EvaluatedCandidate` has neither; the candidate keeps the passages that were shown.
+- **Files to amend/create:** `pop_can/agent/decider.py` (the decider's wire format), `pop_can/playlist/evaluation.py` (state, questions and answers to `EvaluatedCandidate`), `pop_can/playlist/models.py`, `pop_can/playlist/prompts/__init__.py`, `pop_can/playlist/prompts/song_evaluator.toml`, `pop_can/config.py`, `config.toml`, `tests/unit/test_config.py`, `tests/unit/agent/test_decider.py`, `tests/unit/playlist/test_evaluation.py`, `tests/unit/playlist/test_evaluation_models.py`, and `tests/unit/playlist/test_output_models.py`.
+- **Archive:** Decider wire types, the playlist evaluation module, the questions file, the match rule, and tests for score ranges, answers that do not match the questions asked, and match boundaries.
+- **Verify:** Scores outside 0–1 and answers that do not match the questions asked are rejected; the documented response shape parses; the same answers match or not depending only on the configured limits.
 
 ### PL-030 — Implement the Jev evaluator adapter
 

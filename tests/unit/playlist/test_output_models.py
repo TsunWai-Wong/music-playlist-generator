@@ -278,20 +278,21 @@ def test_non_finite_pool_score_is_rejected(value: float) -> None:
         SongCandidate(song=make_candidate().song, pool_score=value)
 
 
-def test_evaluated_candidate_round_trips_with_its_evidence() -> None:
-    """The candidate, scores, reason and cited passages all survive."""
+def test_evaluated_candidate_round_trips_with_its_passages() -> None:
+    """The candidate with its passages, the scores and the match all survive."""
     evaluated = EvaluatedCandidate(
         candidate=make_candidate(),
         scores=EvaluationScores(theme=0.8, overall=0.8),
         match=True,
-        reason="The bus imagery fits a late-night journey.",
-        evidence_passage_ids=["p1", "p2"],
     )
 
     restored = EvaluatedCandidate.model_validate_json(evaluated.model_dump_json())
 
     assert restored == evaluated
-    assert restored.evidence_passage_ids == ["p1", "p2"]
+    assert [passage.passage_id for passage in restored.candidate.passages] == [
+        "p1",
+        "p2",
+    ]
 
 
 def test_a_playlist_with_repeated_songs_can_still_be_represented() -> None:
@@ -385,16 +386,6 @@ def test_non_finite_retrieval_scores_are_rejected(field: str) -> None:
             id="passage-id",
         ),
         pytest.param(
-            lambda: EvaluatedCandidate(
-                candidate=make_candidate(),
-                scores=EvaluationScores(theme=0.5, overall=0.5),
-                match=True,
-                reason="  ",
-            ),
-            ("reason",),
-            id="reason",
-        ),
-        pytest.param(
             lambda: make_track(
                 1, "Song", [], EvaluationScores(theme=0.5, overall=0.5), " "
             ),
@@ -454,30 +445,6 @@ def test_passage_ids_must_be_unique_within_a_candidate() -> None:
 
     with pytest.raises(ValidationError, match=r"repeated: \['p1'\]"):
         SongCandidate(song=make_candidate().song, passages=[passage, passage])
-
-
-def test_evidence_must_cite_existing_passages() -> None:
-    """Evidence naming a passage the candidate lacks is rejected."""
-    with pytest.raises(ValidationError, match=r"unknown passage IDs: \['p9'\]"):
-        EvaluatedCandidate(
-            candidate=make_candidate(),
-            scores=EvaluationScores(theme=0.5, overall=0.5),
-            match=False,
-            reason="Cites a passage that is not there.",
-            evidence_passage_ids=["p1", "p9"],
-        )
-
-
-def test_evidence_is_optional() -> None:
-    """An evaluation may cite no passages."""
-    evaluated = EvaluatedCandidate(
-        candidate=make_candidate(),
-        scores=EvaluationScores(theme=0.5, overall=0.5),
-        match=False,
-        reason="Judged from the title alone.",
-    )
-
-    assert evaluated.evidence_passage_ids == []
 
 
 @pytest.mark.parametrize(

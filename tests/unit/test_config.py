@@ -93,6 +93,8 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.semantic_preferred_artist_boost == 0.05
     assert settings.rrf_k == 60
     assert settings.query_plan_max_count == 3
+    assert settings.match_min_overall == 0.6
+    assert settings.match_min_dimension == 0.4
     assert settings.phoenix_collector_endpoint == "http://localhost:6006"
 
 
@@ -127,6 +129,8 @@ def test_defaults_load_from_an_empty_environment() -> None:
         ),
         ("RRF_K", "30", "rrf_k", 30),
         ("QUERY_PLAN_MAX_COUNT", "2", "query_plan_max_count", 2),
+        ("MATCH_MIN_OVERALL", "0.7", "match_min_overall", 0.7),
+        ("MATCH_MIN_DIMENSION", "0.5", "match_min_dimension", 0.5),
         (
             "PHOENIX_COLLECTOR_ENDPOINT",
             "http://phoenix:6006",
@@ -237,6 +241,12 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
         ),
         ({"RRF_K": "0"}, "rrf_k"),
         ({"QUERY_PLAN_MAX_COUNT": "0"}, "query_plan_max_count"),
+        ({"MATCH_MIN_OVERALL": "1.1"}, "match_min_overall"),
+        ({"MATCH_MIN_OVERALL": "-0.1"}, "match_min_overall"),
+        ({"MATCH_MIN_OVERALL": "nan"}, "match_min_overall"),
+        ({"MATCH_MIN_DIMENSION": "1.1"}, "match_min_dimension"),
+        ({"MATCH_MIN_DIMENSION": "-0.1"}, "match_min_dimension"),
+        ({"MATCH_MIN_DIMENSION": "nan"}, "match_min_dimension"),
         ({"ELASTICSEARCH_INDEX": "   "}, "elasticsearch_index"),
         ({"APP_ENV": "staging"}, "app_env"),
         ({"EVALUATOR_PROVIDER": "unknown"}, "evaluator_provider"),

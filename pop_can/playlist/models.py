@@ -16,13 +16,16 @@ text where a number belongs, keeps Pydantic's standard message.
 
 The rest of the module holds what the workflow stages pass to each other after
 the request: ``RetrievalQuery`` (query planning), ``SongCandidate``
-(retrieval), ``EvaluatedCandidate``
-(evaluation), ``PlaylistTrack`` and ``FinalPlaylist`` (composition), and
-``ValidationResult`` (checking). They carry no configurable limits, so they
-are built and loaded like any Pydantic model. They also do not enforce the
-playlist rules (count, unique songs, avoided artists): those are checked later
-and reported as ``ValidationIssue``s, which needs a bad playlist to be
-representable.
+(retrieval), ``EvaluatedCandidate`` (evaluation), ``PlaylistTrack`` and
+``FinalPlaylist`` (composition), and ``ValidationResult`` (checking). They carry
+no configurable limits, so they are built and loaded like any Pydantic model.
+They also do not enforce the playlist rules (count, unique songs, avoided
+artists): those are checked later and reported as ``ValidationIssue``s, which
+needs a bad playlist to be representable.
+
+The one exception is ``EvaluationScores.is_match``, which is handed the
+settings that hold the match limits. What the evaluator is sent and what it
+returns is in ``pop_can.agent.decider`` and ``evaluation.py``.
 """
 
 from enum import StrEnum
@@ -582,41 +585,44 @@ class EvaluationScores(StrictModel):
     artist_preference: Score | None = None
     overall: Score
 
+    def is_match(self, settings: Settings) -> bool:
+        """Say whether these scores make a song a match for the request.
+
+        The overall score must reach ``match_min_overall`` and every dimension
+        that was scored must reach ``match_min_dimension``. A dimension that is
+        ``None`` was not asked about and is not checked.
+
+        Args:
+            settings: Settings that hold the two limits.
+
+        Returns:
+            ``True`` if the song counts as a match.
+        """
+        dimensions = (self.theme, self.mood, self.scenario, self.artist_preference)
+        return self.overall >= settings.match_min_overall and all(
+            score >= settings.match_min_dimension
+            for score in dimensions
+            if score is not None
+        )
+
 
 class EvaluatedCandidate(StrictModel):
     """A candidate together with its evaluation.
 
+    The candidate keeps the passages the evaluator was shown, so what a score
+    was based on can be looked up.
+
     Attributes:
         candidate: The song that was evaluated.
         scores: The evaluation scores.
-        match: Whether the song counts as a match for the request.
-        reason: A short explanation of the scores.
-        evidence_passage_ids: Passages of the candidate that support the
-            reason.
+        match: Whether the song counts as a match for the request. Code sets
+            it from the scores (``EvaluationScores.is_match``); the evaluator
+            does not decide it.
     """
 
     candidate: SongCandidate
     scores: EvaluationScores
     match: bool
-    reason: NonBlankStr
-    evidence_passage_ids: list[str] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def check_evidence_exists(self) -> Self:
-        """Reject evidence that cites a passage the candidate does not have.
-
-        Returns:
-            The validated evaluated candidate.
-
-        Raises:
-            ValueError: If an evidence identifier is not one of the
-                candidate's passage identifiers.
-        """
-        known = {passage.passage_id for passage in self.candidate.passages}
-        unknown = sorted(set(self.evidence_passage_ids) - known)
-        if unknown:
-            raise ValueError(f"Evidence cites unknown passage IDs: {unknown}")
-        return self
 
 
 class PlaylistTrack(StrictModel):
