@@ -86,6 +86,7 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.request_variability_default == 0.5
     assert settings.request_text_max_length == 200
     assert settings.request_list_max_items == 20
+    assert settings.form_variability_levels == [0.1, 0.3, 0.5, 0.7, 0.9]
     assert settings.passage_max_count == 3
     assert settings.passage_max_length == 200
     assert settings.preferred_artist_boost == 5.0
@@ -110,7 +111,7 @@ def test_defaults_load_from_an_empty_environment() -> None:
         ("REVISION_LIMIT", "0", "revision_limit", 0),
         ("REQUEST_SONG_COUNT_MIN", "3", "request_song_count_min", 3),
         ("REQUEST_SONG_COUNT_MAX", "25", "request_song_count_max", 25),
-        ("REQUEST_VARIABILITY_MIN", "0.2", "request_variability_min", 0.2),
+        ("REQUEST_VARIABILITY_MIN", "0.05", "request_variability_min", 0.05),
         ("REQUEST_VARIABILITY_MAX", "0.9", "request_variability_max", 0.9),
         ("REQUEST_VARIABILITY_DEFAULT", "0.3", "request_variability_default", 0.3),
         ("REQUEST_TEXT_MAX_LENGTH", "80", "request_text_max_length", 80),
@@ -488,6 +489,19 @@ def test_missing_config_toml_names_every_setting_it_supplies(
         ({"request_text_max_length": 0}, "request_text_max_length"),
         ({"revision_limit": 2}, "revision_limit"),
         ({"elasticsearch_index": "  "}, "elasticsearch_index"),
+        ({"form_variability_levels": []}, "form_variability_levels"),
+        (
+            {"form_variability_levels": [0.5, 0.3]},
+            "FORM_VARIABILITY_LEVELS must be ascending",
+        ),
+        (
+            {"form_variability_levels": [0.5, 0.5]},
+            "FORM_VARIABILITY_LEVELS must be ascending",
+        ),
+        (
+            {"form_variability_levels": [0.5, 1.5]},
+            "FORM_VARIABILITY_LEVELS must be ascending and lie between",
+        ),
     ],
 )
 def test_config_toml_values_are_validated(

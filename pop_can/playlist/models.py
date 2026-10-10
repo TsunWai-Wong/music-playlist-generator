@@ -301,6 +301,41 @@ class PlaylistRequest(BaseModel):
         return value
 
 
+FormEntries = str | list[str] | None
+
+
+class PlaylistFormInput(BaseModel):
+    """What the playlist form posts, before it is normalized.
+
+    It carries the fields of ``PlaylistRequest`` in the loose shapes a form
+    produces: lists may be one comma-separated string, and the variability is
+    the slider position. It needs no settings to build, so it can be parsed
+    anywhere; ``normalize_form_input`` turns it into a ``PlaylistRequest``.
+
+    Attributes:
+        theme: What the songs should be about.
+        song_count: Number of songs wanted.
+        mood: Moods, as a comma-separated string or a list.
+        scenario: Listening situation; blank or ``None`` means none.
+        preferred_artists: Artists to favour, as a string or a list.
+        avoid_artists: Artists to leave out, as a string or a list.
+        avoid_terms: Genres, themes or words to avoid, as a string or a list.
+        variability: Slider position, counted from 1; ``None`` means the
+            slider was not moved.
+    """
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    theme: str
+    song_count: int
+    mood: FormEntries = None
+    scenario: str | None = None
+    preferred_artists: FormEntries = None
+    avoid_artists: FormEntries = None
+    avoid_terms: FormEntries = None
+    variability: int | None = None
+
+
 # A score is the fraction of a perfect match, so 0 to 1 is part of its definition.
 Score = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 FiniteFloat = Annotated[float, Field(allow_inf_nan=False)]

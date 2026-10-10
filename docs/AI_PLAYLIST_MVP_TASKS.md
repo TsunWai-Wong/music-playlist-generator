@@ -371,15 +371,15 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 ### PL-027 — Normalize structured form input
 
 - **Purpose:** Avoid spending an LLM call when the frontend already sends structured fields.
-- **Do:** Normalize whitespace, split/deduplicate artist names and moods, map the variability slider, and produce a `NormalizedPlaylistRequest` deterministically.
-- **Files to amend/create:** `pop_can/playlist/normalizer.py`, `pop_can/playlist/models.py`, and `tests/unit/playlist/test_normalizer.py`.
+- **Do:** Normalize whitespace, split/deduplicate artist names and moods, map the variability slider (whole numbers from 1 to the length of `form_variability_levels`), and produce a validated `PlaylistRequest` deterministically from a `PlaylistFormInput`. `PlaylistRequest` stays the one downstream request type.
+- **Files to amend/create:** `pop_can/playlist/normalizer.py`, `pop_can/playlist/models.py`, `pop_can/config.py`, `config.toml`, and `tests/unit/playlist/test_normalizer.py`.
 - **Archive:** Normalizer code and table-driven tests.
 - **Verify:** The project-scope example normalizes exactly as documented, duplicates disappear, and empty optional fields become consistent empty values.
 
 ### PL-028 — Parse a natural-language request
 
 - **Purpose:** Support the future single-text input described in the scope without changing downstream workflow types.
-- **Do:** Add a structured-output prompt that extracts the same normalized request model. Include current defaults and limits in the prompt, and keep this path separate from form normalization.
+- **Do:** Add a structured-output prompt that extracts the same `PlaylistRequest` model. Include current defaults and limits in the prompt, and keep this path separate from form normalization.
 - **Files to amend/create:** `pop_can/playlist/parser.py`, `pop_can/playlist/prompts/requirement_parser.txt`, and `tests/unit/playlist/test_parser.py`.
 - **Archive:** Parser, prompt text, and fake-gateway tests using three example sentences.
 - **Verify:** Tests correctly extract theme, moods, scenario, count, artists, avoid rules, and variability; missing details use documented defaults.
