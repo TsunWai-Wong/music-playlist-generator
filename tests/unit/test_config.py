@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from pop_can.config import AppEnvironment, ModelProvider, Settings
+from pop_can.config import AppEnvironment, Settings
 
 ENV_EXAMPLE = Path(__file__).resolve().parents[2] / ".env.example"
 CONFIG_TOML = Path(__file__).resolve().parents[2] / "config.toml"
@@ -25,13 +25,13 @@ CONFIG_TOML = Path(__file__).resolve().parents[2] / "config.toml"
 DATABASE_PASSWORD = "s3cret-pw"
 DATABASE_URL = f"postgresql://user:{DATABASE_PASSWORD}@db.internal:5432/cantopop"
 GEMINI_API_KEY = "sk-test-123"
+DECIDER_API_KEY = "dk-test-456"
 
 PRODUCTION_ENV = {
     "APP_ENV": "production",
     "DATABASE_URL": DATABASE_URL,
     "ELASTICSEARCH_URL": "http://es.internal:9200",
-    "EVALUATOR_PROVIDER": "gemini",
-    "COMPOSER_PROVIDER": "gemini",
+    "DECIDER_URL": "http://decider.internal:8000",
     "GEMINI_API_KEY": GEMINI_API_KEY,
 }
 
@@ -71,9 +71,12 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.database_url is None
     assert settings.elasticsearch_url == "http://localhost:9200"
     assert settings.elasticsearch_index == "lyrics"
-    assert settings.evaluator_provider is ModelProvider.FAKE
     assert settings.evaluator_model is None
-    assert settings.composer_provider is ModelProvider.FAKE
+    assert settings.decider_url == "http://127.0.0.1:8000"
+    assert settings.decider_api_key is None
+    assert settings.evaluator_timeout_seconds == 180
+    assert settings.evaluator_max_attempts == 3
+    assert settings.evaluator_backoff_seconds == 5.0
     assert settings.composer_model is None
     assert settings.gemini_api_key is None
     assert settings.candidate_pool_min == 30
@@ -104,9 +107,11 @@ def test_defaults_load_from_an_empty_environment() -> None:
         ("APP_ENV", "test", "app_env", AppEnvironment.TEST),
         ("ELASTICSEARCH_URL", "http://es:9200", "elasticsearch_url", "http://es:9200"),
         ("ELASTICSEARCH_INDEX", "songs", "elasticsearch_index", "songs"),
-        ("EVALUATOR_PROVIDER", "gemini", "evaluator_provider", ModelProvider.GEMINI),
         ("EVALUATOR_MODEL", "eval-model", "evaluator_model", "eval-model"),
-        ("COMPOSER_PROVIDER", "gemini", "composer_provider", ModelProvider.GEMINI),
+        ("DECIDER_URL", "http://decider:9000", "decider_url", "http://decider:9000"),
+        ("EVALUATOR_TIMEOUT_SECONDS", "30", "evaluator_timeout_seconds", 30.0),
+        ("EVALUATOR_MAX_ATTEMPTS", "1", "evaluator_max_attempts", 1),
+        ("EVALUATOR_BACKOFF_SECONDS", "0", "evaluator_backoff_seconds", 0.0),
         ("COMPOSER_MODEL", "compose-model", "composer_model", "compose-model"),
         ("CANDIDATE_POOL_MIN", "10", "candidate_pool_min", 10),
         ("CANDIDATE_POOL_MAX", "60", "candidate_pool_max", 60),
@@ -158,13 +163,19 @@ def test_secret_environment_values_are_unwrapped_on_request(
     """Secrets load from the environment and are readable via get_secret_value."""
     settings = load_settings(
         monkeypatch,
-        {"DATABASE_URL": DATABASE_URL, "GEMINI_API_KEY": GEMINI_API_KEY},
+        {
+            "DATABASE_URL": DATABASE_URL,
+            "GEMINI_API_KEY": GEMINI_API_KEY,
+            "DECIDER_API_KEY": DECIDER_API_KEY,
+        },
     )
 
     assert settings.database_url is not None
     assert settings.database_url.get_secret_value() == DATABASE_URL
     assert settings.gemini_api_key is not None
     assert settings.gemini_api_key.get_secret_value() == GEMINI_API_KEY
+    assert settings.decider_api_key is not None
+    assert settings.decider_api_key.get_secret_value() == DECIDER_API_KEY
 
 
 def test_blank_values_are_treated_as_unset(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -249,7 +260,12 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
         ({"MATCH_MIN_DIMENSION": "nan"}, "match_min_dimension"),
         ({"ELASTICSEARCH_INDEX": "   "}, "elasticsearch_index"),
         ({"APP_ENV": "staging"}, "app_env"),
-        ({"EVALUATOR_PROVIDER": "unknown"}, "evaluator_provider"),
+        ({"EVALUATOR_TIMEOUT_SECONDS": "0"}, "evaluator_timeout_seconds"),
+        ({"EVALUATOR_TIMEOUT_SECONDS": "nan"}, "evaluator_timeout_seconds"),
+        ({"EVALUATOR_MAX_ATTEMPTS": "0"}, "evaluator_max_attempts"),
+        ({"EVALUATOR_BACKOFF_SECONDS": "-1"}, "evaluator_backoff_seconds"),
+        ({"EVALUATOR_BACKOFF_SECONDS": "nan"}, "evaluator_backoff_seconds"),
+        ({"DECIDER_URL": "  "}, "decider_url"),
     ],
 )
 def test_invalid_values_are_rejected(
@@ -287,8 +303,7 @@ def test_production_loads_when_every_required_value_is_set(
         ({"DATABASE_URL": None}, "DATABASE_URL is required"),
         ({"ELASTICSEARCH_URL": None}, "ELASTICSEARCH_URL must be set explicitly"),
         ({"GEMINI_API_KEY": None}, "GEMINI_API_KEY is required"),
-        ({"EVALUATOR_PROVIDER": "fake"}, "EVALUATOR_PROVIDER must not be 'fake'"),
-        ({"COMPOSER_PROVIDER": "fake"}, "COMPOSER_PROVIDER must not be 'fake'"),
+        ({"DECIDER_URL": None}, "DECIDER_URL must be set explicitly"),
     ],
 )
 def test_production_rejects_each_missing_requirement(
@@ -315,8 +330,8 @@ def test_production_error_reports_every_problem_at_once(
     for name in (
         "DATABASE_URL",
         "ELASTICSEARCH_URL",
-        "EVALUATOR_PROVIDER",
-        "COMPOSER_PROVIDER",
+        "DECIDER_URL",
+        "GEMINI_API_KEY",
     ):
         assert name in message
 
@@ -353,7 +368,11 @@ def test_secrets_are_masked_in_every_representation(
     """Printing, logging or serialising settings never reveals a secret."""
     settings = load_settings(
         monkeypatch,
-        {"DATABASE_URL": DATABASE_URL, "GEMINI_API_KEY": GEMINI_API_KEY},
+        {
+            "DATABASE_URL": DATABASE_URL,
+            "GEMINI_API_KEY": GEMINI_API_KEY,
+            "DECIDER_API_KEY": DECIDER_API_KEY,
+        },
     )
 
     for rendered in (
@@ -366,6 +385,7 @@ def test_secrets_are_masked_in_every_representation(
         assert DATABASE_PASSWORD not in rendered
         assert DATABASE_URL not in rendered
         assert GEMINI_API_KEY not in rendered
+        assert DECIDER_API_KEY not in rendered
 
 
 @pytest.mark.parametrize(
@@ -380,7 +400,11 @@ def test_validation_errors_do_not_echo_secrets(
     monkeypatch: pytest.MonkeyPatch, env: dict[str, str]
 ) -> None:
     """A failing configuration reports names and reasons, never secret values."""
-    secrets = {"DATABASE_URL": DATABASE_URL, "GEMINI_API_KEY": GEMINI_API_KEY}
+    secrets = {
+        "DATABASE_URL": DATABASE_URL,
+        "GEMINI_API_KEY": GEMINI_API_KEY,
+        "DECIDER_API_KEY": DECIDER_API_KEY,
+    }
 
     with pytest.raises(ValidationError) as error:
         load_settings(monkeypatch, {**secrets, **env})
@@ -389,6 +413,7 @@ def test_validation_errors_do_not_echo_secrets(
     assert DATABASE_PASSWORD not in message
     assert DATABASE_URL not in message
     assert GEMINI_API_KEY not in message
+    assert DECIDER_API_KEY not in message
 
 
 def parse_env_example() -> dict[str, str]:
@@ -537,7 +562,7 @@ def test_env_example_contains_no_secret_values() -> None:
         if "SecretStr" in str(field.annotation)
     }
 
-    assert secret_names == {"DATABASE_URL", "GEMINI_API_KEY"}
+    assert secret_names == {"DATABASE_URL", "GEMINI_API_KEY", "DECIDER_API_KEY"}
     for name in secret_names:
         assert entries[name] == ""
 

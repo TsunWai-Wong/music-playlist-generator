@@ -318,6 +318,18 @@ def test_the_service_can_stand_in_for_a_gateway(
         ),
         (
             make_api_error(genai_errors.ClientError, 429, "quota"),
+            ErrorClass.RATE_LIMITED,
+        ),
+        (
+            make_api_error(genai_errors.ServerError, 529, "overloaded"),
+            ErrorClass.RATE_LIMITED,
+        ),
+        (
+            type("RateLimitError", (Exception,), {})("slow down"),
+            ErrorClass.RATE_LIMITED,
+        ),
+        (
+            make_api_error(genai_errors.ClientError, 403, "forbidden"),
             ErrorClass.UNAVAILABLE,
         ),
         (
@@ -342,6 +354,9 @@ def test_the_service_can_stand_in_for_a_gateway(
         "builtin-connection",
         "server-503",
         "client-429",
+        "server-529",
+        "rate-limit-error-name",
+        "client-403",
         "bad-api-key",
         "bad-schema",
         "structured-output",

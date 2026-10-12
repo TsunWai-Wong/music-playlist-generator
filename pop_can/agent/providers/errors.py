@@ -1,7 +1,8 @@
 """What a failed model call means.
 
 Every provider raises its own exception types, but the caller only ever needs
-one of three answers: ask the same model again, ask the next one, or stop.
+one of a few answers: ask the same model again, ask again after a wait, ask the
+next model, or stop.
 Deciding that here rather than on each adapter is what lets the rule be written
 once and read in one place — the reason Provider no longer carries its own
 is_retryable.
@@ -18,9 +19,14 @@ class ErrorClass(Enum):
     # be sampled differently the second time.
     TRANSIENT = "transient"
 
-    # This model cannot take the call: rate limited, overloaded, unknown, no
-    # credentials, or asked for more context than it has. Waiting will not fix
-    # that soon enough to be worth waiting for, so the next model gets a turn.
+    # Rate limited or overloaded (HTTP 429 or 529). Waiting clears it, so a
+    # caller with one model asks again later. A chain does not wait: LLMService
+    # gives the next model a turn, exactly as for UNAVAILABLE.
+    RATE_LIMITED = "rate_limited"
+
+    # This model cannot take the call: out of quota, unknown, no credentials, or
+    # asked for more context than it has. Waiting will not fix that soon enough
+    # to be worth waiting for, so the next model gets a turn.
     UNAVAILABLE = "unavailable"
 
     # The request itself is wrong — a broken tool schema, a malformed argument.
@@ -54,7 +60,7 @@ _BY_TYPE = {
     "NotFoundError": ErrorClass.UNAVAILABLE,
     "PermissionDeniedError": ErrorClass.UNAVAILABLE,
     "ProviderUnavailable": ErrorClass.UNAVAILABLE,
-    "RateLimitError": ErrorClass.UNAVAILABLE,
+    "RateLimitError": ErrorClass.RATE_LIMITED,
     # Another provider may well accept the file this one refused.
     "UnsupportedFile": ErrorClass.UNAVAILABLE,
 }
@@ -73,8 +79,8 @@ _BY_STATUS = {
     403: ErrorClass.UNAVAILABLE,
     404: ErrorClass.UNAVAILABLE,
     413: ErrorClass.UNAVAILABLE,
-    429: ErrorClass.UNAVAILABLE,
-    529: ErrorClass.UNAVAILABLE,
+    429: ErrorClass.RATE_LIMITED,
+    529: ErrorClass.RATE_LIMITED,
 }
 
 # Checked last: a provider with no typed exceptions and no status code leaves

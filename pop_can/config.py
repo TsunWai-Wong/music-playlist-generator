@@ -28,17 +28,6 @@ class AppEnvironment(StrEnum):
     PRODUCTION = "production"
 
 
-class ModelProvider(StrEnum):
-    """Model providers the evaluator and the composer can be backed by.
-
-    ``FAKE`` is a deterministic offline stand-in for development and tests; it
-    is rejected in production.
-    """
-
-    FAKE = "fake"
-    GEMINI = "gemini"
-
-
 class Settings(BaseSettings):
     """Application settings.
 
@@ -70,16 +59,25 @@ class Settings(BaseSettings):
             to its own ``PG*`` environment variables.
         elasticsearch_url: Elasticsearch base URL.
         elasticsearch_index: Name of the lyrics index.
-        evaluator_provider: Provider that scores candidate songs.
-        evaluator_model: Model for the evaluator; ``None`` uses the provider
-            default.
-        composer_provider: Provider that composes the playlist.
-        composer_model: Model for the composer; ``None`` uses the provider
-            default.
-        gemini_api_key: API key for the Gemini provider.
+        evaluator_model: Model name sent to the decider with each request;
+            ``None`` lets the decider use its own.
+        decider_url: Base URL of the Strands decider, normally a local
+            ``strands-decider serve``; requests go to ``/v1/systemone`` under
+            it.
+        decider_api_key: API key sent to the decider; ``None`` sends no
+            authorization (a local server needs none).
+        composer_model: Gemini model that composes the playlist.
+        gemini_api_key: API key for the Gemini API, which composes the
+            playlist.
         candidate_pool_min: Smallest candidate pool worth evaluating.
         candidate_pool_max: Largest candidate pool sent to evaluation.
         revision_limit: Revision passes allowed after a failed validation.
+        evaluator_timeout_seconds: Longest to wait for the decider to answer
+            one song, in seconds.
+        evaluator_max_attempts: Most times to ask the decider about one song
+            when it is rate limited, counting the first; 1 never asks again.
+        evaluator_backoff_seconds: Wait before asking again after the first
+            rate limit, in seconds; it doubles for each later one.
         request_song_count_min: Fewest songs a playlist request may ask for.
         request_song_count_max: Most songs a playlist request may ask for.
         request_variability_min: Lowest variability a request may ask for.
@@ -132,15 +130,18 @@ class Settings(BaseSettings):
     elasticsearch_url: NonBlankStr = "http://localhost:9200"
     elasticsearch_index: NonBlankStr
 
-    evaluator_provider: ModelProvider = ModelProvider.FAKE
     evaluator_model: NonBlankStr | None = None
-    composer_provider: ModelProvider = ModelProvider.FAKE
+    decider_url: NonBlankStr = "http://127.0.0.1:8000"
+    decider_api_key: SecretStr | None = None
     composer_model: NonBlankStr | None = None
     gemini_api_key: SecretStr | None = None
 
     candidate_pool_min: int = Field(ge=1)
     candidate_pool_max: int = Field(ge=1)
     revision_limit: int = Field(ge=0, le=1)
+    evaluator_timeout_seconds: float = Field(gt=0, allow_inf_nan=False)
+    evaluator_max_attempts: int = Field(ge=1)
+    evaluator_backoff_seconds: float = Field(ge=0, allow_inf_nan=False)
 
     request_song_count_min: int = Field(ge=1)
     request_song_count_max: int = Field(ge=1)
@@ -271,8 +272,8 @@ class Settings(BaseSettings):
         Every problem is collected into a single error that names the
         environment variables involved and never their values. The rules are:
         ``DATABASE_URL`` is set, ``ELASTICSEARCH_URL`` is set explicitly rather
-        than defaulted to localhost, neither provider is ``fake``, and
-        ``GEMINI_API_KEY`` is set whenever a provider is ``gemini``.
+        than defaulted to localhost, ``DECIDER_URL`` is set explicitly, and
+        ``GEMINI_API_KEY`` is set.
 
         Returns:
             The validated settings.
@@ -289,15 +290,10 @@ class Settings(BaseSettings):
         if "elasticsearch_url" not in self.model_fields_set:
             problems.append("ELASTICSEARCH_URL must be set explicitly")
 
-        providers = {
-            "EVALUATOR_PROVIDER": self.evaluator_provider,
-            "COMPOSER_PROVIDER": self.composer_provider,
-        }
-        for name, provider in providers.items():
-            if provider is ModelProvider.FAKE:
-                problems.append(f"{name} must not be 'fake'")
-        if ModelProvider.GEMINI in providers.values() and self.gemini_api_key is None:
-            problems.append("GEMINI_API_KEY is required when a provider is 'gemini'")
+        if "decider_url" not in self.model_fields_set:
+            problems.append("DECIDER_URL must be set explicitly")
+        if self.gemini_api_key is None:
+            problems.append("GEMINI_API_KEY is required")
 
         if problems:
             raise ValueError("Invalid production configuration: " + "; ".join(problems))

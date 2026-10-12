@@ -395,15 +395,15 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 ### PL-030 — Implement the Jev evaluator adapter
 
 - **Purpose:** Isolate the unknown/external Jev contract from the rest of the system.
-- **Do:** Implement `SongEvaluator` through the configured model gateway or documented Jev API. If the real contract is still unavailable, finish a fake-backed adapter and archive the exact missing contract fields as a blocker.
-- **Files to amend/create:** `pop_can/playlist/evaluator.py`, `tests/unit/playlist/test_evaluator.py`, and `docs/evidence/PL-030-jev-contract.md`.
-- **Archive:** `pop_can/playlist/evaluator.py`, adapter tests, and `docs/evidence/PL-030-jev-contract.md` with no credentials.
-- **Verify:** One candidate plus bounded passages returns a typed score; a timeout or invalid response becomes a controlled evaluator error, not a crash with secret-bearing output.
+- **Do:** Implement `SongEvaluator` over the Strands decider's HTTP API (`POST /v1/systemone`), which a local `strands-decider serve` and a hosted Jev-style service share. `pop_can/agent/decider.py` holds the generic `Decider` protocol, `DeciderError` and `HttpDecider`; `pop_can/playlist/evaluator.py` joins them to `evaluation.py` and turns every failure into an `EvaluatorError` with a `retryable` flag. Reuse `classify_error`. Changing to the hosted API should need only `DECIDER_URL`, `DECIDER_API_KEY` and `EVALUATOR_MODEL`; archive what is still unverified about it as blockers.
+- **Files to amend/create:** `pop_can/agent/decider.py`, `pop_can/playlist/evaluator.py`, `pop_can/config.py`, `config.toml`, `.env.example`, `tests/unit/agent/test_decider.py`, `tests/unit/playlist/test_evaluator.py`, `tests/integration/test_song_evaluator.py`, `tests/unit/test_config.py`, and `docs/evidence/PL-030-jev-contract.md`.
+- **Archive:** The adapter, its tests, and `docs/evidence/PL-030-jev-contract.md` with the verified contract, the open Jev items and the measurements, and no credentials.
+- **Verify:** One candidate plus its passages returns a typed score from a real decider; a timeout, a refused connection, an error status or an unreadable reply becomes a `DeciderError` and then an `EvaluatorError`, and no URL, key or reply body appears in a message or traceback.
 
 ### PL-031 — Batch and limit candidate evaluation
 
 - **Purpose:** Evaluate enough candidates without runaway requests, tokens, or payload size.
-- **Do:** Chunk candidates, cap passages and characters, collect per-batch usage, and define partial-failure behavior. Keep concurrency low/configurable.
+- **Do:** Chunk candidates, cap passages and characters, collect per-batch usage, and define partial-failure behavior. Keep concurrency low/configurable. Concurrency defaults to 1: PL-030's measurements showed no speedup on the local decider (`docs/evidence/PL-030-jev-contract.md`), so raise it only after re-measuring on the target setup. Full lyrics are sent uncapped for now; the decider truncates a state past its context window.
 - **Files to amend/create:** `pop_can/playlist/evaluator.py`, `pop_can/config.py`, and `tests/unit/playlist/test_batch_evaluator.py`.
 - **Archive:** Batch evaluator code and tests with successful, partial, and total failure batches.
 - **Verify:** No batch exceeds configured candidates/characters, successful results keep input IDs, and failures are summarized with a retryable flag.

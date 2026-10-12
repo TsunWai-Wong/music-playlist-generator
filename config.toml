@@ -15,6 +15,18 @@ candidate_pool_min = 30
 candidate_pool_max = 100
 revision_limit = 1
 
+# Longest to wait for the decider to answer one song. A local decider can take
+# well over a minute on a machine short of memory; measure on the real setup.
+evaluator_timeout_seconds = 180
+
+# What to do when the decider is rate limited or overloaded (HTTP 429 or 529).
+# It is asked again up to evaluator_max_attempts times in all, waiting
+# evaluator_backoff_seconds before the second attempt and twice as long before
+# each one after. Nothing else is asked again, a timeout included. Starting
+# values, not measured: the local decider never rate limits.
+evaluator_max_attempts = 3
+evaluator_backoff_seconds = 5.0
+
 # What a playlist request may ask for.
 request_song_count_min = 1
 request_song_count_max = 50

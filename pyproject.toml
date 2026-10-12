@@ -15,6 +15,7 @@ dependencies = [
     "pydantic-settings>=2.15.0",
     "python-dotenv>=1.2.2",
     "requests>=2.34.2",
+    "strands-decider[mlx]",
     "tokenizers>=0.23.1",
     "tqdm>=4.70.0",
 ]
@@ -57,3 +58,6 @@ branch = true
 
 [tool.coverage.report]
 show_missing = true
+
+[tool.uv.sources]
+strands-decider = { git = "https://github.com/strands-labs/strands-decider" }
