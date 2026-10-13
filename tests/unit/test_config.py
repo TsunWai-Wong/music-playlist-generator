@@ -77,6 +77,8 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.evaluator_timeout_seconds == 180
     assert settings.evaluator_max_attempts == 3
     assert settings.evaluator_backoff_seconds == 5.0
+    assert settings.evaluator_candidates_per_song == 1.5
+    assert settings.evaluator_max_consecutive_failures == 3
     assert settings.composer_model is None
     assert settings.gemini_api_key is None
     assert settings.candidate_pool_min == 30
@@ -112,6 +114,13 @@ def test_defaults_load_from_an_empty_environment() -> None:
         ("EVALUATOR_TIMEOUT_SECONDS", "30", "evaluator_timeout_seconds", 30.0),
         ("EVALUATOR_MAX_ATTEMPTS", "1", "evaluator_max_attempts", 1),
         ("EVALUATOR_BACKOFF_SECONDS", "0", "evaluator_backoff_seconds", 0.0),
+        ("EVALUATOR_CANDIDATES_PER_SONG", "1", "evaluator_candidates_per_song", 1.0),
+        (
+            "EVALUATOR_MAX_CONSECUTIVE_FAILURES",
+            "1",
+            "evaluator_max_consecutive_failures",
+            1,
+        ),
         ("COMPOSER_MODEL", "compose-model", "composer_model", "compose-model"),
         ("CANDIDATE_POOL_MIN", "10", "candidate_pool_min", 10),
         ("CANDIDATE_POOL_MAX", "60", "candidate_pool_max", 60),
@@ -265,6 +274,13 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
         ({"EVALUATOR_MAX_ATTEMPTS": "0"}, "evaluator_max_attempts"),
         ({"EVALUATOR_BACKOFF_SECONDS": "-1"}, "evaluator_backoff_seconds"),
         ({"EVALUATOR_BACKOFF_SECONDS": "nan"}, "evaluator_backoff_seconds"),
+        ({"EVALUATOR_CANDIDATES_PER_SONG": "0.9"}, "evaluator_candidates_per_song"),
+        ({"EVALUATOR_CANDIDATES_PER_SONG": "0"}, "evaluator_candidates_per_song"),
+        ({"EVALUATOR_CANDIDATES_PER_SONG": "nan"}, "evaluator_candidates_per_song"),
+        (
+            {"EVALUATOR_MAX_CONSECUTIVE_FAILURES": "0"},
+            "evaluator_max_consecutive_failures",
+        ),
         ({"DECIDER_URL": "  "}, "decider_url"),
     ],
 )

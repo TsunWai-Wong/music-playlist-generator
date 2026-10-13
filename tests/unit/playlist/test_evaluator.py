@@ -21,7 +21,11 @@ from pop_can.agent.decider import (
 )
 from pop_can.config import Settings
 from pop_can.playlist.evaluation import build_decider_request
-from pop_can.playlist.evaluator import EvaluatorError, SongEvaluator
+from pop_can.playlist.evaluator import (
+    BatchEvaluation,
+    EvaluatorError,
+    SongEvaluator,
+)
 from pop_can.playlist.models import (
     LyricPassage,
     PassageSource,
@@ -78,12 +82,19 @@ def make_settings(**overrides: object) -> Settings:
     return Settings(_env_file=None, **fields)  # type: ignore[arg-type]
 
 
-def make_request() -> PlaylistRequest:
-    """Build a request that asks about theme, mood, scenario and an artist."""
+def make_request(song_count: int = 10) -> PlaylistRequest:
+    """Build a request that asks about theme, mood, scenario and an artist.
+
+    Args:
+        song_count: How many songs the request asks for.
+
+    Returns:
+        The request.
+    """
     return PlaylistRequest.model_validate(
         {
             "theme": "coming home",
-            "song_count": 10,
+            "song_count": song_count,
             "mood": ["calm"],
             "scenario": "late-night driving",
             "preferred_artists": ["Lena Harbor"],
@@ -141,18 +152,35 @@ FULL_ANSWERS = {"theme": 3.6, "mood": 3.2, "scenario": 2.8, "overall": 3.4}
 
 
 def make_evaluator(
-    *outcomes: DeciderResponse | DeciderError,
+    *outcomes: DeciderResponse | DeciderError, **settings: object
 ) -> tuple[SongEvaluator, FakeDecider]:
     """Build an evaluator over a fake decider.
 
     Args:
         outcomes: What the fake decider returns or raises, in order.
+        settings: Settings that replace the ones from ``config.toml``.
 
     Returns:
         The evaluator and the fake it asks.
     """
     fake = FakeDecider(*outcomes)
-    return SongEvaluator(fake, QUESTIONS, make_settings()), fake
+    return SongEvaluator(fake, QUESTIONS, make_settings(**settings)), fake
+
+
+def make_decider_error(*, retryable: bool = True) -> DeciderError:
+    """Build the error of a call that timed out.
+
+    Args:
+        retryable: Whether trying again later may succeed.
+
+    Returns:
+        The error.
+    """
+    return DeciderError(
+        DeciderErrorKind.TIMEOUT,
+        "The decider did not answer in time.",
+        retryable=retryable,
+    )
 
 
 def test_evaluate_returns_the_evaluated_candidate_and_what_the_call_cost() -> None:
@@ -252,3 +280,162 @@ def test_from_settings_builds_a_decider_client_from_the_settings() -> None:
     assert http_decider.api_key.get_secret_value() == "dk-test"
     assert evaluator.settings is settings
     assert set(evaluator.questions) == {"theme", "mood", "scenario", "overall"}
+
+
+def pool(count: int) -> list[SongCandidate]:
+    """Build a pool of fictional candidates whose ids run from 0.
+
+    Args:
+        count: How many candidates.
+
+    Returns:
+        The candidates, in id order.
+    """
+    return [make_candidate(song_id=song_id) for song_id in range(count)]
+
+
+def result_ids(batch: BatchEvaluation) -> list[int]:
+    """List the ids of the songs a batch evaluated, in order.
+
+    Args:
+        batch: The batch.
+
+    Returns:
+        The song ids.
+    """
+    return [result.evaluated.candidate.song.song_id for result in batch.results]
+
+
+@pytest.mark.parametrize(
+    ("song_count", "factor", "expected"),
+    [
+        (10, 1.5, 15),
+        (3, 1.5, 5),
+        (1, 1.5, 2),
+        (50, 1.5, 75),
+        (4, 1.0, 4),
+        (10, 1.1, 11),
+    ],
+)
+def test_the_limit_is_the_song_count_times_the_factor_rounded_up(
+    song_count: int, factor: float, expected: int
+) -> None:
+    """Half a song rounds up, and a factor like 1.1 does not add a stray song."""
+    evaluator, _ = make_evaluator(evaluator_candidates_per_song=factor)
+
+    assert evaluator.candidate_limit(make_request(song_count)) == expected
+
+
+def test_only_the_front_of_the_pool_is_evaluated_up_to_the_limit() -> None:
+    """Ten songs at 1.5 per song means 15 requests; the rest are skipped."""
+    evaluator, fake = make_evaluator(*[make_response(**FULL_ANSWERS)] * 15)
+
+    batch = evaluator.evaluate_many(make_request(song_count=10), pool(40))
+
+    assert len(fake.requests) == 15
+    assert result_ids(batch) == list(range(15))
+    assert batch.failures == []
+    assert batch.skipped == 25
+
+
+def test_the_limit_follows_the_number_of_songs_asked_for() -> None:
+    """A request for two songs evaluates three candidates, not fifteen."""
+    evaluator, fake = make_evaluator(*[make_response(**FULL_ANSWERS)] * 3)
+
+    batch = evaluator.evaluate_many(make_request(song_count=2), pool(40))
+
+    assert len(fake.requests) == 3
+    assert batch.skipped == 37
+
+
+def test_a_pool_smaller_than_the_limit_is_evaluated_whole() -> None:
+    """Eight candidates for ten songs: all eight are asked about."""
+    evaluator, fake = make_evaluator(*[make_response(**FULL_ANSWERS)] * 8)
+
+    batch = evaluator.evaluate_many(make_request(song_count=10), pool(8))
+
+    assert len(fake.requests) == 8
+    assert batch.skipped == 0
+
+
+def test_an_empty_pool_gives_an_empty_batch() -> None:
+    """Nothing to evaluate is not an error."""
+    evaluator, fake = make_evaluator()
+
+    batch = evaluator.evaluate_many(make_request(), [])
+
+    assert batch.results == []
+    assert batch.failures == []
+    assert batch.skipped == 0
+    assert fake.requests == []
+
+
+def test_a_failed_song_is_listed_and_the_others_are_still_evaluated() -> None:
+    """The failure keeps its song id and retry flag; order is the pool's."""
+    evaluator, _ = make_evaluator(
+        make_response(**FULL_ANSWERS),
+        make_decider_error(retryable=True),
+        make_response(**FULL_ANSWERS),
+        make_decider_error(retryable=False),
+        make_response(**FULL_ANSWERS),
+    )
+
+    batch = evaluator.evaluate_many(make_request(song_count=4), pool(5))
+
+    assert result_ids(batch) == [0, 2, 4]
+    assert [(f.song_id, f.retryable) for f in batch.failures] == [(1, True), (3, False)]
+    assert all(
+        f.message == "The decider did not answer in time." for f in batch.failures
+    )
+    assert batch.skipped == 0
+
+
+def test_evaluation_stops_after_failures_in_a_row() -> None:
+    """Three failures in a row end the batch; the other twelve are skipped."""
+    evaluator, fake = make_evaluator(*[make_decider_error()] * 3)
+
+    batch = evaluator.evaluate_many(make_request(song_count=10), pool(15))
+
+    assert batch.results == []
+    assert [failure.song_id for failure in batch.failures] == [0, 1, 2]
+    assert batch.skipped == 12
+    assert len(fake.requests) == 3
+
+
+def test_a_success_starts_the_count_of_failures_in_a_row_again() -> None:
+    """Failures that are not in a row never stop the batch."""
+    failure = make_decider_error()
+    success = make_response(**FULL_ANSWERS)
+    evaluator, fake = make_evaluator(
+        failure, failure, success, failure, failure, success
+    )
+
+    batch = evaluator.evaluate_many(make_request(song_count=4), pool(6))
+
+    assert len(fake.requests) == 6
+    assert len(batch.failures) == 4
+    assert result_ids(batch) == [2, 5]
+    assert batch.skipped == 0
+
+
+def test_the_failures_in_a_row_that_stop_a_batch_are_a_setting() -> None:
+    """With a limit of one, the first failure ends the batch."""
+    evaluator, fake = make_evaluator(
+        make_decider_error(), evaluator_max_consecutive_failures=1
+    )
+
+    batch = evaluator.evaluate_many(make_request(song_count=10), pool(15))
+
+    assert len(fake.requests) == 1
+    assert batch.skipped == 14
+
+
+def test_a_missing_guiding_question_stops_the_batch_with_the_setup_error() -> None:
+    """A setup mistake is raised, not listed as a failure of the first song."""
+    fake = FakeDecider(make_response(**FULL_ANSWERS))
+    evaluator = SongEvaluator(fake, {"theme": QUESTIONS["theme"]}, make_settings())
+
+    with pytest.raises(ValueError, match="No guiding question"):
+        evaluator.evaluate_many(make_request(), pool(3))
+
+    assert fake.requests == []

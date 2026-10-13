@@ -400,13 +400,13 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** The adapter, its tests, and `docs/evidence/PL-030-jev-contract.md` with the verified contract, the open Jev items and the measurements, and no credentials.
 - **Verify:** One candidate plus its passages returns a typed score from a real decider; a timeout, a refused connection, an error status or an unreadable reply becomes a `DeciderError` and then an `EvaluatorError`, and no URL, key or reply body appears in a message or traceback.
 
-### PL-031 — Batch and limit candidate evaluation
+### PL-031 — Limit and run candidate evaluation
 
-- **Purpose:** Evaluate enough candidates without runaway requests, tokens, or payload size.
-- **Do:** Chunk candidates, cap passages and characters, collect per-batch usage, and define partial-failure behavior. Keep concurrency low/configurable. Concurrency defaults to 1: PL-030's measurements showed no speedup on the local decider (`docs/evidence/PL-030-jev-contract.md`), so raise it only after re-measuring on the target setup. Full lyrics are sent uncapped for now; the decider truncates a state past its context window.
-- **Files to amend/create:** `pop_can/playlist/evaluator.py`, `pop_can/config.py`, and `tests/unit/playlist/test_batch_evaluator.py`.
-- **Archive:** Batch evaluator code and tests with successful, partial, and total failure batches.
-- **Verify:** No batch exceeds configured candidates/characters, successful results keep input IDs, and failures are summarized with a retryable flag.
+- **Purpose:** Evaluate enough candidates without runaway requests, and without waiting on a decider that is down.
+- **Do:** Add `SongEvaluator.evaluate_many(request, candidates)`, a sequential loop over `evaluate`. It evaluates at most `ceil(song_count × evaluator_candidates_per_song)` candidates from the front of the pool (best first), never more than the pool holds. A song that fails is listed with its `retryable` flag and does not stop the rest; `evaluator_max_consecutive_failures` failures in a row stop the batch. It returns a `BatchEvaluation` (results and failures in pool order, plus how many candidates were skipped). A missing guiding question is a setup error and is raised. Left out on purpose: batching (one decider call scores one song), a passage or character cap (retrieval already limits passages; only a song found by semantic search alone carries full lyrics), usage totals (PL-039 adds up each result's usage) and concurrency (PL-030 measured no speedup on the local decider; `HttpDecider` is safe to call from threads, so it can be added to `evaluate_many` after re-measuring on the target setup).
+- **Files to amend/create:** `pop_can/playlist/evaluator.py`, `pop_can/config.py`, `config.toml`, `tests/unit/test_config.py` and `tests/unit/playlist/test_evaluator.py` (which already holds the fake decider and helpers).
+- **Archive:** `evaluate_many`, the two settings (`evaluator_candidates_per_song` = 1.5, at least 1; `evaluator_max_consecutive_failures` = 3; both uncalibrated), and tests for the limit, order, partial failure and total failure.
+- **Verify:** With 10 songs asked for and 40 candidates exactly 15 are evaluated and 25 skipped; results keep pool order and song ids; a failed song carries its `retryable` flag; three failures in a row stop the batch; fewer candidates than the limit are all evaluated.
 
 ### PL-032 — Add configurable score weighting
 

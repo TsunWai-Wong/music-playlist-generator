@@ -100,14 +100,15 @@ numbers say little about the model's real speed. Four score questions per call.
 | 4 requests, 4 at a time | 630 | 192 s in total |
 
 Latency barely changed with the state length, and concurrency did not help. The
-server held about 5.2 GB. Re-measure on the target machine before raising the
-concurrency in PL-031. The integration test took 33 s for one candidate.
+server held about 5.2 GB. Re-measure on the target machine before adding
+concurrency to `evaluate_many` (PL-031 runs sequentially). The integration test took 33 s for one candidate.
 
 ## Full lyrics
 
 A candidate's passages are sent as they are, with no cap. This is the current
 decision. Lyrics longer than about 4,000 tokens are truncated silently by the
-server; `usage.input_tokens` above the window signals it. PL-031 owns any cap.
+server; `usage.input_tokens` above the window signals it. PL-031 adds no cap: retrieval
+already limits passages, and only a song found by semantic search alone carries full lyrics.
 
 ## Verification commands
 

@@ -5,11 +5,17 @@ decider. It sends a candidate through three steps that live elsewhere:
 ``evaluation.py`` builds the request and reads the answers, and a ``Decider``
 (see ``pop_can.agent.decider``) carries the request. This module adds what is
 left: the result, and turning every failure into an ``EvaluatorError`` that
-says whether trying again may help and carries no secret.
+says whether trying again may help and carries no secret. ``evaluate_many``
+runs it over a pool: how many candidates it evaluates depends on how many songs
+the request asks for.
 """
 
-from collections.abc import Mapping
+import math
+from collections.abc import Mapping, Sequence
+from decimal import Decimal
 from typing import Self
+
+from pydantic import Field
 
 from pop_can.agent.decider import (
     Decider,
@@ -47,6 +53,36 @@ class EvaluationResult(StrictModel):
     model: str
     usage: DeciderUsage | None = None
     latency_ms: float | None = None
+
+
+class EvaluationFailure(StrictModel):
+    """One song that could not be evaluated.
+
+    Attributes:
+        song_id: The song that could not be evaluated.
+        message: What went wrong, without secrets.
+        retryable: Whether trying again later may succeed.
+    """
+
+    song_id: int
+    message: str
+    retryable: bool
+
+
+class BatchEvaluation(StrictModel):
+    """What came of evaluating a pool of candidates for one request.
+
+    Attributes:
+        results: The evaluated candidates, in the order the pool gave them.
+        failures: The songs that could not be evaluated, in the same order.
+        skipped: How many candidates were never asked about: those past the
+            limit, and those left when evaluation stopped after repeated
+            failures.
+    """
+
+    results: list[EvaluationResult]
+    failures: list[EvaluationFailure]
+    skipped: int = Field(ge=0)
 
 
 class EvaluatorError(Exception):
@@ -158,4 +194,65 @@ class SongEvaluator:
             model=response.model,
             usage=response.usage,
             latency_ms=response.latency_ms,
+        )
+
+    def candidate_limit(self, request: PlaylistRequest) -> int:
+        """Say how many candidates to evaluate for a request.
+
+        Args:
+            request: The playlist request.
+
+        Returns:
+            The number of songs the request asks for times
+            ``evaluator_candidates_per_song``, rounded up.
+        """
+        factor = Decimal(str(self.settings.evaluator_candidates_per_song))
+        return math.ceil(factor * request.song_count)
+
+    def evaluate_many(
+        self, request: PlaylistRequest, candidates: Sequence[SongCandidate]
+    ) -> BatchEvaluation:
+        """Evaluate the front of a pool, one candidate after another.
+
+        At most ``candidate_limit`` candidates are evaluated, taken in the order
+        the pool gives them (best first). A song that fails does not stop the
+        rest, but ``evaluator_max_consecutive_failures`` failures in a row do:
+        the decider is probably down, and each further call could wait out the
+        whole timeout.
+
+        Args:
+            request: The playlist request.
+            candidates: The candidate pool, best first.
+
+        Returns:
+            The results and failures in pool order, and how many candidates
+            were not asked about.
+
+        Raises:
+            ValueError: If a question the request needs is missing from the
+                questions this evaluator was given, which is a setup mistake.
+        """
+        results: list[EvaluationResult] = []
+        failures: list[EvaluationFailure] = []
+        in_a_row = 0
+        for candidate in candidates[: self.candidate_limit(request)]:
+            try:
+                results.append(self.evaluate(request, candidate))
+            except EvaluatorError as error:
+                failures.append(
+                    EvaluationFailure(
+                        song_id=error.song_id,
+                        message=str(error),
+                        retryable=error.retryable,
+                    )
+                )
+                in_a_row += 1
+                if in_a_row == self.settings.evaluator_max_consecutive_failures:
+                    break
+            else:
+                in_a_row = 0
+        return BatchEvaluation(
+            results=results,
+            failures=failures,
+            skipped=len(candidates) - len(results) - len(failures),
         )

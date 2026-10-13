@@ -78,6 +78,13 @@ class Settings(BaseSettings):
             when it is rate limited, counting the first; 1 never asks again.
         evaluator_backoff_seconds: Wait before asking again after the first
             rate limit, in seconds; it doubles for each later one.
+        evaluator_candidates_per_song: How many candidates to evaluate for each
+            song a request asks for; the total is rounded up and never more
+            than the pool holds. At least 1, because fewer candidates than
+            songs cannot fill the playlist.
+        evaluator_max_consecutive_failures: Failures in a row after which the
+            evaluation of one request stops, leaving the rest of the pool
+            unevaluated.
         request_song_count_min: Fewest songs a playlist request may ask for.
         request_song_count_max: Most songs a playlist request may ask for.
         request_variability_min: Lowest variability a request may ask for.
@@ -142,6 +149,8 @@ class Settings(BaseSettings):
     evaluator_timeout_seconds: float = Field(gt=0, allow_inf_nan=False)
     evaluator_max_attempts: int = Field(ge=1)
     evaluator_backoff_seconds: float = Field(ge=0, allow_inf_nan=False)
+    evaluator_candidates_per_song: float = Field(ge=1, allow_inf_nan=False)
+    evaluator_max_consecutive_failures: int = Field(ge=1)
 
     request_song_count_min: int = Field(ge=1)
     request_song_count_max: int = Field(ge=1)

@@ -27,6 +27,18 @@ evaluator_timeout_seconds = 180
 evaluator_max_attempts = 3
 evaluator_backoff_seconds = 5.0
 
+# How many candidates to evaluate: the number of songs a request asks for times
+# evaluator_candidates_per_song, rounded up, taken from the front of the pool
+# (best first) and never more than the pool holds. It cannot be below 1, because
+# fewer candidates than songs cannot fill the playlist. Starting value, not
+# calibrated: 1.5 assumes about two in three evaluated songs are a match, so
+# change it together with the match limits below.
+evaluator_candidates_per_song = 1.5
+
+# Evaluation of one request stops after this many failures in a row, so a
+# decider that is down or hung does not hold the request for the whole pool.
+evaluator_max_consecutive_failures = 3
+
 # What a playlist request may ask for.
 request_song_count_min = 1
 request_song_count_max = 50
