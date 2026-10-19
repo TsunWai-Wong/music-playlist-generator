@@ -18,6 +18,7 @@ from collections.abc import Sequence
 from enum import StrEnum
 from typing import ClassVar, Protocol, Self
 
+from opentelemetry import trace
 from pydantic import ConfigDict, Field
 
 from pop_can.config import Settings
@@ -219,7 +220,9 @@ class RetrieveStage(Stage):
         Returns:
             The state with the pool filled in.
         """
-        return state.model_copy(update={"pool": self.retriever.retrieve(state.request)})
+        pool = self.retriever.retrieve(state.request)
+        trace.get_current_span().set_attribute("retrieve.pool_size", len(pool))
+        return state.model_copy(update={"pool": pool})
 
 
 class EvaluateStage(Stage):
@@ -265,6 +268,17 @@ class EvaluateStage(Stage):
             if candidate.song.song_id not in state.evaluated
         ]
         batch = self.evaluator.evaluate_many(state.request, fresh)
+        usages = [result.usage for result in batch.results if result.usage is not None]
+        trace.get_current_span().set_attributes(
+            {
+                "evaluate.reused": len(window) - len(fresh),
+                "evaluate.scored": len(batch.results),
+                "evaluate.failed": len(batch.failures),
+                "evaluate.skipped": batch.skipped,
+                "evaluate.input_tokens": sum(usage.input_tokens for usage in usages),
+                "evaluate.output_tokens": sum(usage.output_tokens for usage in usages),
+            }
+        )
 
         scored = dict(state.evaluated)
         for result in batch.results:
@@ -314,8 +328,11 @@ class ComposeStage(Stage):
         """
         matched = [item for item in state.evaluated.values() if item.match]
         ranked = rank_candidates(state.request, matched, self.settings)
+        span = trace.get_current_span()
+        span.set_attribute("compose.matched", len(matched))
         try:
             draft = self.composer.compose(state.request, ranked)
         except NotEnoughCandidatesError as error:
             return state.model_copy(update={"draft": None, "compose_error": str(error)})
+        span.set_attribute("compose.tracks", len(draft.tracks))
         return state.model_copy(update={"draft": draft, "compose_error": None})

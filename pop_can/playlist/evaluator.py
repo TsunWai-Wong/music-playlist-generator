@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Self
 
+from openinference.semconv.trace import SpanAttributes
 from pydantic import Field
 
 from pop_can.agent.decider import (
@@ -26,6 +27,7 @@ from pop_can.agent.decider import (
     RetryingDecider,
 )
 from pop_can.config import Settings
+from pop_can.monitoring import get_tracer
 from pop_can.playlist.evaluation import (
     build_decider_request,
     evaluated_from_response,
@@ -37,6 +39,8 @@ from pop_can.playlist.models import (
     SongCandidate,
     StrictModel,
 )
+
+tracer = get_tracer(__name__)
 
 
 class EvaluationResult(StrictModel):
@@ -173,12 +177,26 @@ class SongEvaluator:
         """
         song_id = candidate.song.song_id
         sent = build_decider_request(request, candidate, self.questions)
-        try:
-            response = self.decider.ask(sent)
-        except DeciderError as error:
-            raise EvaluatorError(
-                song_id, str(error), retryable=error.retryable
-            ) from error
+        with tracer.start_as_current_span(
+            "decider_call", openinference_span_kind="llm"
+        ) as span:
+            span.set_attribute("decider.song_id", song_id)
+            try:
+                response = self.decider.ask(sent)
+            except DeciderError as error:
+                raise EvaluatorError(
+                    song_id, str(error), retryable=error.retryable
+                ) from error
+            span.set_attribute(SpanAttributes.LLM_MODEL_NAME, response.model)
+            if response.usage is not None:
+                span.set_attributes(
+                    {
+                        SpanAttributes.LLM_TOKEN_COUNT_PROMPT: response.usage.input_tokens,
+                        SpanAttributes.LLM_TOKEN_COUNT_COMPLETION: response.usage.output_tokens,
+                    }
+                )
+            if response.latency_ms is not None:
+                span.set_attribute("decider.latency_ms", response.latency_ms)
         try:
             evaluated = evaluated_from_response(
                 response, request, candidate, self.settings

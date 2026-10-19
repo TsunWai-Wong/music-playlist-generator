@@ -29,6 +29,7 @@ from enum import StrEnum
 from typing import Annotated, Literal, Protocol, Self
 
 import requests
+from opentelemetry import trace
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -435,7 +436,11 @@ class RetryingDecider:
             except DeciderError as error:
                 if not error.rate_limited:
                     raise
-                self.sleep(self.wait_seconds(attempt))
+                wait = self.wait_seconds(attempt)
+                trace.get_current_span().add_event(
+                    "rate_limited", {"attempt": attempt, "wait_seconds": wait}
+                )
+                self.sleep(wait)
         return self.decider.ask(request)
 
     def wait_seconds(self, attempt: int) -> float:

@@ -22,6 +22,7 @@ from collections.abc import Callable, Sequence
 from typing import Protocol, Self
 
 from pop_can.config import Settings
+from pop_can.monitoring import get_request_id, get_tracer
 from pop_can.playlist.composer import PlaylistComposer
 from pop_can.playlist.evaluator import SongEvaluator
 from pop_can.playlist.models import (
@@ -45,6 +46,8 @@ from pop_can.playlist.stages import (
 from pop_can.playlist.validator import PlaylistValidator
 
 StageFactory = Callable[[Settings], Sequence[Stage]]
+
+tracer = get_tracer(__name__)
 
 
 class Validator(Protocol):
@@ -202,6 +205,10 @@ class PlaylistWorkflow:
         not ok and an attempt is left, the stages run again under the lowered
         standard, keeping the songs already scored.
 
+        The run is traced as one ``workflow`` span with a child span for every
+        stage and every check. The spans hold counts, ids and codes, never
+        lyrics.
+
         Args:
             request: The validated playlist request.
 
@@ -213,30 +220,74 @@ class PlaylistWorkflow:
             WorkflowFailed: If the song evaluator could not be used, or the
                 playlist was still not ok after the last attempt.
         """
-        state = WorkflowState(request=request)
-        reason = ""
-        for attempt, stages in enumerate(self.attempts):
-            for stage in stages:
-                state = stage.run(state)
-            result = self.check(state)
-            draft = state.draft
-            if result.passed and draft is not None:
-                return FinalPlaylist(
-                    title=draft.title,
-                    description=draft.description,
-                    tracks=draft.tracks,
-                    validation=result,
-                    standards_lowered=attempt > 0,
-                )
-            reason = state.compose_error or "; ".join(
-                issue.message for issue in result.issues
+        with tracer.start_as_current_span(
+            "workflow", openinference_span_kind="chain"
+        ) as workflow_span:
+            workflow_span.set_attributes(
+                {
+                    "workflow.song_count": request.song_count,
+                    "workflow.variability": request.variability,
+                }
             )
-            state = state.next_attempt()
-        raise WorkflowFailed(
-            WorkflowFailureCode.NOT_ENOUGH_SONGS,
-            reason or "No playlist could be composed.",
-            retryable=False,
-        )
+            request_id = get_request_id()
+            if request_id:
+                workflow_span.set_attribute("request_id", request_id)
+            state = WorkflowState(request=request)
+            reason = ""
+            try:
+                for attempt, stages in enumerate(self.attempts):
+                    for stage in stages:
+                        with tracer.start_as_current_span(
+                            stage.name, openinference_span_kind="chain"
+                        ) as stage_span:
+                            stage_span.set_attribute("workflow.attempt", attempt + 1)
+                            state = stage.run(state)
+                    with tracer.start_as_current_span(
+                        "validate", openinference_span_kind="chain"
+                    ) as validate_span:
+                        result = self.check(state)
+                        validate_span.set_attributes(
+                            {
+                                "workflow.attempt": attempt + 1,
+                                "validate.passed": result.passed,
+                                "validate.issue_codes": [
+                                    issue.code.value for issue in result.issues
+                                ],
+                            }
+                        )
+                    draft = state.draft
+                    if result.passed and draft is not None:
+                        workflow_span.set_attributes(
+                            {
+                                "workflow.outcome": "completed",
+                                "workflow.standards_lowered": attempt > 0,
+                            }
+                        )
+                        return FinalPlaylist(
+                            title=draft.title,
+                            description=draft.description,
+                            tracks=draft.tracks,
+                            validation=result,
+                            standards_lowered=attempt > 0,
+                        )
+                    reason = state.compose_error or "; ".join(
+                        issue.message for issue in result.issues
+                    )
+                    state = state.next_attempt()
+                raise WorkflowFailed(
+                    WorkflowFailureCode.NOT_ENOUGH_SONGS,
+                    reason or "No playlist could be composed.",
+                    retryable=False,
+                )
+            except WorkflowFailed as failure:
+                workflow_span.set_attributes(
+                    {
+                        "workflow.outcome": "failed",
+                        "workflow.failure_code": failure.code.value,
+                        "workflow.retryable": failure.retryable,
+                    }
+                )
+                raise
 
     def check(self, state: WorkflowState) -> ValidationResult:
         """Ask whether the playlist in the state is ok.

@@ -36,6 +36,9 @@ select = ["E4", "E7", "E9", "F", "B", "I", "UP"]
 
 [tool.mypy]
 files = ["pop_can", "etl.py", "tests"]
+# tests import fakes from other test modules (tests.unit...), so mypy must name
+# every file from the repository root, not from its own folder.
+explicit_package_bases = true
 plugins = ["pydantic.mypy"]
 warn_unused_ignores = true
 warn_redundant_casts = true
