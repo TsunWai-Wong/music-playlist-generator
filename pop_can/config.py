@@ -132,6 +132,16 @@ class Settings(BaseSettings):
             score. A request between the two extremes gets weights between
             the two sets, in proportion to where its variability lies in the
             request variability range. Weights need not add up to 1.
+        playlist_artist_max_share: Largest share of a playlist that one artist
+            may have, above 0 and at most 1. The most songs one artist may have
+            is this share of the song count rounded down, and at least 1.
+        playlist_artist_repeat_penalty_at_min_variability: Score taken off a song for
+            each song already chosen by its most-represented singer, for a
+            request with the lowest variability.
+        playlist_artist_repeat_penalty_at_max_variability: The same for a request with
+            the highest variability. A request between the two extremes gets a
+            penalty in proportion to where its variability lies in the request
+            variability range.
         phoenix_collector_endpoint: OpenTelemetry collector (Phoenix) URL.
     """
 
@@ -194,6 +204,14 @@ class Settings(BaseSettings):
     ranking_weight_theme_at_max_variability: float = Field(gt=0, allow_inf_nan=False)
     ranking_weight_mood_at_max_variability: float = Field(ge=0, allow_inf_nan=False)
     ranking_weight_scenario_at_max_variability: float = Field(ge=0, allow_inf_nan=False)
+
+    playlist_artist_max_share: float = Field(gt=0, le=1, allow_inf_nan=False)
+    playlist_artist_repeat_penalty_at_min_variability: float = Field(
+        ge=0, allow_inf_nan=False
+    )
+    playlist_artist_repeat_penalty_at_max_variability: float = Field(
+        ge=0, allow_inf_nan=False
+    )
 
     phoenix_collector_endpoint: NonBlankStr = "http://localhost:6006"
 

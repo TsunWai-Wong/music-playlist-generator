@@ -106,6 +106,9 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.ranking_weight_theme_at_max_variability == 0.2
     assert settings.ranking_weight_mood_at_max_variability == 0.6
     assert settings.ranking_weight_scenario_at_max_variability == 0.2
+    assert settings.playlist_artist_max_share == 0.3
+    assert settings.playlist_artist_repeat_penalty_at_min_variability == 0.0
+    assert settings.playlist_artist_repeat_penalty_at_max_variability == 0.15
     assert settings.phoenix_collector_endpoint == "http://localhost:6006"
 
 
@@ -161,6 +164,19 @@ def test_defaults_load_from_an_empty_environment() -> None:
             "RANKING_WEIGHT_SCENARIO_AT_MIN_VARIABILITY",
             "0",
             "ranking_weight_scenario_at_min_variability",
+            0.0,
+        ),
+        ("PLAYLIST_ARTIST_MAX_SHARE", "1", "playlist_artist_max_share", 1.0),
+        (
+            "PLAYLIST_ARTIST_REPEAT_PENALTY_AT_MIN_VARIABILITY",
+            "0.05",
+            "playlist_artist_repeat_penalty_at_min_variability",
+            0.05,
+        ),
+        (
+            "PLAYLIST_ARTIST_REPEAT_PENALTY_AT_MAX_VARIABILITY",
+            "0",
+            "playlist_artist_repeat_penalty_at_max_variability",
             0.0,
         ),
         (
@@ -308,6 +324,21 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
         (
             {"RANKING_WEIGHT_THEME_AT_MIN_VARIABILITY": "inf"},
             "ranking_weight_theme_at_min_variability",
+        ),
+        ({"PLAYLIST_ARTIST_MAX_SHARE": "0"}, "playlist_artist_max_share"),
+        ({"PLAYLIST_ARTIST_MAX_SHARE": "1.1"}, "playlist_artist_max_share"),
+        ({"PLAYLIST_ARTIST_MAX_SHARE": "nan"}, "playlist_artist_max_share"),
+        (
+            {"PLAYLIST_ARTIST_REPEAT_PENALTY_AT_MIN_VARIABILITY": "-0.1"},
+            "playlist_artist_repeat_penalty_at_min_variability",
+        ),
+        (
+            {"PLAYLIST_ARTIST_REPEAT_PENALTY_AT_MAX_VARIABILITY": "-0.1"},
+            "playlist_artist_repeat_penalty_at_max_variability",
+        ),
+        (
+            {"PLAYLIST_ARTIST_REPEAT_PENALTY_AT_MAX_VARIABILITY": "nan"},
+            "playlist_artist_repeat_penalty_at_max_variability",
         ),
         ({"ELASTICSEARCH_INDEX": "   "}, "elasticsearch_index"),
         ({"APP_ENV": "staging"}, "app_env"),

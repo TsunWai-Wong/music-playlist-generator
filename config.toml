@@ -101,3 +101,18 @@ ranking_weight_scenario_at_min_variability = 0.2
 ranking_weight_theme_at_max_variability = 0.2
 ranking_weight_mood_at_max_variability = 0.6
 ranking_weight_scenario_at_max_variability = 0.2
+
+# How the composer picks the playlist from the ranked songs. One artist may have
+# at most this share of the song count, rounded down and never below 1 song, and
+# the preferred artists are capped like any other. The composer also takes a
+# repeat penalty off a song's ranking score for each song already chosen by its
+# most-represented singer, so a new artist can beat a better-scored repeat. There
+# are two penalties, one for a request with the lowest variability and one for the
+# highest, and a request in between gets a penalty in proportion to where its
+# variability lies between request_variability_min and request_variability_max.
+# Ranking scores run from 0 to 1. Starting values, not calibrated: none for a
+# familiar request, which gets the best-scoring songs, and 0.15 for a surprising
+# one.
+playlist_artist_max_share = 0.3
+playlist_artist_repeat_penalty_at_min_variability = 0.0
+playlist_artist_repeat_penalty_at_max_variability = 0.15

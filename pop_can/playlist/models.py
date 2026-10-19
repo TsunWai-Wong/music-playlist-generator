@@ -16,8 +16,9 @@ text where a number belongs, keeps Pydantic's standard message.
 
 The rest of the module holds what the workflow stages pass to each other after
 the request: ``RetrievalQuery`` (query planning), ``SongCandidate``
-(retrieval), ``EvaluatedCandidate`` (evaluation), ``PlaylistTrack`` and
-``FinalPlaylist`` (composition), and ``ValidationResult`` (checking). They carry
+(retrieval), ``EvaluatedCandidate`` (evaluation), ``PlaylistTrack``,
+``PlaylistDraft`` and ``FinalPlaylist`` (composition), and ``ValidationResult``
+(checking). They carry
 no configurable limits, so they are built and loaded like any Pydantic model.
 They also do not enforce the playlist rules (count, unique songs, avoided
 artists): those are checked later and reported as ``ValidationIssue``s, which
@@ -642,6 +643,24 @@ class PlaylistTrack(StrictModel):
     song: SongSummary
     scores: EvaluationScores
     explanation: NonBlankStr
+
+
+class PlaylistDraft(StrictModel):
+    """A composed playlist that has not been checked yet.
+
+    The composer returns this; the workflow checks it and, with the outcome,
+    makes the ``FinalPlaylist``. The order of ``tracks`` is the order the songs
+    were chosen in.
+
+    Attributes:
+        title: The playlist's title.
+        description: A short description of the playlist.
+        tracks: The chosen songs; at least one.
+    """
+
+    title: NonBlankStr
+    description: NonBlankStr
+    tracks: list[PlaylistTrack] = Field(min_length=1)
 
 
 class ValidationIssue(StrictModel):

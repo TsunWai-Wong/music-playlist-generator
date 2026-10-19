@@ -19,6 +19,7 @@ from pop_can.playlist.models import (
     IssueCode,
     LyricPassage,
     PassageSource,
+    PlaylistDraft,
     PlaylistTrack,
     QueryHit,
     QueryKind,
@@ -206,6 +207,22 @@ def test_json_text_uses_plain_values(
     validation = parsed["validation"]
     assert isinstance(validation, dict)
     assert validation["issues"][0]["code"] == "artist_cap_exceeded"
+
+
+def test_draft_round_trips_in_track_order_and_needs_a_track(
+    playlist: FinalPlaylist,
+) -> None:
+    """A draft keeps its tracks in order through JSON, and an empty one is refused."""
+    draft = PlaylistDraft(
+        title=playlist.title, description=playlist.description, tracks=playlist.tracks
+    )
+
+    restored = PlaylistDraft.model_validate_json(draft.model_dump_json())
+
+    assert restored == draft
+    assert [track.song.song_id for track in restored.tracks] == [302, 117, 245]
+    with pytest.raises(ValidationError):
+        PlaylistDraft(title="Empty", description="No songs.", tracks=[])
 
 
 def test_candidate_round_trips_with_missing_signals() -> None:
