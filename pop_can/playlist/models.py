@@ -704,9 +704,13 @@ class FinalPlaylist(StrictModel):
         description: A short description of the playlist.
         tracks: The songs in playing order; at least one.
         validation: The outcome of checking the playlist.
+        standards_lowered: Whether the workflow had to lower its match
+            standard to find enough songs, so that some songs fit the request
+            less well than the usual standard allows.
     """
 
     title: NonBlankStr
     description: NonBlankStr
     tracks: list[PlaylistTrack] = Field(min_length=1)
     validation: ValidationResult
+    standards_lowered: bool = False

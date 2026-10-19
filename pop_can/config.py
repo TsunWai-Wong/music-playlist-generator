@@ -71,7 +71,14 @@ class Settings(BaseSettings):
             playlist.
         candidate_pool_min: Smallest candidate pool worth evaluating.
         candidate_pool_max: Largest candidate pool sent to evaluation.
-        revision_limit: Revision passes allowed after a failed validation.
+        revision_limit: Extra attempts allowed after the validator rejects a
+            playlist. Each one runs with the lowered standard below.
+        revision_match_min_dimension: ``match_min_dimension`` for an extra
+            attempt. At most ``match_min_dimension``, so the standard can only
+            go down. The qualification limit is never lowered.
+        revision_candidates_per_song: ``evaluator_candidates_per_song`` for an
+            extra attempt. At least ``evaluator_candidates_per_song``, so the
+            attempt looks at least as far down the pool.
         evaluator_timeout_seconds: Longest to wait for the decider to answer
             one song, in seconds.
         evaluator_max_attempts: Most times to ask the decider about one song
@@ -170,6 +177,8 @@ class Settings(BaseSettings):
     candidate_pool_min: int = Field(ge=1)
     candidate_pool_max: int = Field(ge=1)
     revision_limit: int = Field(ge=0, le=1)
+    revision_match_min_dimension: float = Field(ge=0, le=1, allow_inf_nan=False)
+    revision_candidates_per_song: float = Field(ge=1, allow_inf_nan=False)
     evaluator_timeout_seconds: float = Field(gt=0, allow_inf_nan=False)
     evaluator_max_attempts: int = Field(ge=1)
     evaluator_backoff_seconds: float = Field(ge=0, allow_inf_nan=False)
@@ -260,6 +269,36 @@ class Settings(BaseSettings):
             raise ValueError(
                 "CANDIDATE_POOL_MIN must not be greater than CANDIDATE_POOL_MAX"
             )
+        return self
+
+    @model_validator(mode="after")
+    def check_revision_standard(self) -> Self:
+        """Reject an extra attempt that would be stricter than the first.
+
+        Every problem is collected into a single error that names the
+        environment variables involved. The rules are: the match limit for an
+        extra attempt is at most the first attempt's, and an extra attempt
+        evaluates at least as many candidates per song.
+
+        Returns:
+            The validated settings.
+
+        Raises:
+            ValueError: If any rule is broken.
+        """
+        problems: list[str] = []
+        if self.revision_match_min_dimension > self.match_min_dimension:
+            problems.append(
+                "REVISION_MATCH_MIN_DIMENSION must not be greater than "
+                "MATCH_MIN_DIMENSION"
+            )
+        if self.revision_candidates_per_song < self.evaluator_candidates_per_song:
+            problems.append(
+                "REVISION_CANDIDATES_PER_SONG must not be less than "
+                "EVALUATOR_CANDIDATES_PER_SONG"
+            )
+        if problems:
+            raise ValueError("Invalid revision standard: " + "; ".join(problems))
         return self
 
     @model_validator(mode="after")

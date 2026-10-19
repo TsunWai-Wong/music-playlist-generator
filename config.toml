@@ -13,7 +13,19 @@ elasticsearch_index = "lyrics"
 # so lower both to try a small pool.
 candidate_pool_min = 30
 candidate_pool_max = 100
+
+# When the validator rejects the first playlist (too few songs matched), the
+# workflow tries again at most revision_limit times (0 or 1) with a lower
+# standard: a song counts as a match when every dimension scores at least
+# revision_match_min_dimension instead of match_min_dimension, and
+# revision_candidates_per_song candidates per requested song are evaluated
+# instead of evaluator_candidates_per_song. The lowered limit may not exceed the
+# normal one and the wider factor may not be below the normal one. The
+# qualification limit (match_min_qualification) is never lowered. Starting
+# values, not calibrated: recheck them with the first human-reviewed baseline.
 revision_limit = 1
+revision_match_min_dimension = 0.3
+revision_candidates_per_song = 3.0
 
 # Longest to wait for the decider to answer one song. A local decider can take
 # well over a minute on a machine short of memory; measure on the real setup.

@@ -195,6 +195,17 @@ def test_round_trip_keeps_explanations_and_validation(playlist: FinalPlaylist) -
     assert not restored.validation.passed
 
 
+def test_standards_lowered_defaults_to_false_and_survives_the_round_trip(
+    playlist: FinalPlaylist,
+) -> None:
+    """A playlist made at the usual standard says so; a lowered one keeps its flag."""
+    lowered = playlist.model_copy(update={"standards_lowered": True})
+
+    assert playlist.standards_lowered is False
+    restored = FinalPlaylist.model_validate_json(lowered.model_dump_json())
+    assert restored.standards_lowered is True
+
+
 def test_json_text_uses_plain_values(
     playlist: FinalPlaylist, parsed: dict[str, object]
 ) -> None:

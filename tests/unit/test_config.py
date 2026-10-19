@@ -84,6 +84,8 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.candidate_pool_min == 30
     assert settings.candidate_pool_max == 100
     assert settings.revision_limit == 1
+    assert settings.revision_match_min_dimension == 0.3
+    assert settings.revision_candidates_per_song == 3.0
     assert settings.request_song_count_min == 1
     assert settings.request_song_count_max == 50
     assert settings.request_variability_min == 0.0
@@ -134,6 +136,18 @@ def test_defaults_load_from_an_empty_environment() -> None:
         ("CANDIDATE_POOL_MIN", "10", "candidate_pool_min", 10),
         ("CANDIDATE_POOL_MAX", "60", "candidate_pool_max", 60),
         ("REVISION_LIMIT", "0", "revision_limit", 0),
+        (
+            "REVISION_MATCH_MIN_DIMENSION",
+            "0.1",
+            "revision_match_min_dimension",
+            0.1,
+        ),
+        (
+            "REVISION_CANDIDATES_PER_SONG",
+            "5",
+            "revision_candidates_per_song",
+            5.0,
+        ),
         ("REQUEST_SONG_COUNT_MIN", "3", "request_song_count_min", 3),
         ("REQUEST_SONG_COUNT_MAX", "25", "request_song_count_max", 25),
         ("REQUEST_VARIABILITY_MIN", "0.05", "request_variability_min", 0.05),
@@ -264,6 +278,28 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
         ({"CANDIDATE_POOL_MAX": "0"}, "candidate_pool_max"),
         ({"REVISION_LIMIT": "2"}, "revision_limit"),
         ({"REVISION_LIMIT": "-1"}, "revision_limit"),
+        ({"REVISION_MATCH_MIN_DIMENSION": "-0.1"}, "revision_match_min_dimension"),
+        ({"REVISION_MATCH_MIN_DIMENSION": "nan"}, "revision_match_min_dimension"),
+        (
+            {"REVISION_MATCH_MIN_DIMENSION": "0.5"},
+            "REVISION_MATCH_MIN_DIMENSION must not be greater than MATCH_MIN_DIMENSION",
+        ),
+        (
+            {"MATCH_MIN_DIMENSION": "0.2"},
+            "REVISION_MATCH_MIN_DIMENSION must not be greater than MATCH_MIN_DIMENSION",
+        ),
+        ({"REVISION_CANDIDATES_PER_SONG": "0.9"}, "revision_candidates_per_song"),
+        ({"REVISION_CANDIDATES_PER_SONG": "nan"}, "revision_candidates_per_song"),
+        (
+            {"REVISION_CANDIDATES_PER_SONG": "1.2"},
+            "REVISION_CANDIDATES_PER_SONG must not be less than "
+            "EVALUATOR_CANDIDATES_PER_SONG",
+        ),
+        (
+            {"EVALUATOR_CANDIDATES_PER_SONG": "4"},
+            "REVISION_CANDIDATES_PER_SONG must not be less than "
+            "EVALUATOR_CANDIDATES_PER_SONG",
+        ),
         (
             {"REQUEST_SONG_COUNT_MIN": "30", "REQUEST_SONG_COUNT_MAX": "10"},
             "REQUEST_SONG_COUNT_MIN must not be greater than REQUEST_SONG_COUNT_MAX",

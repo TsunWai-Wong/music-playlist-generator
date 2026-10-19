@@ -35,7 +35,7 @@ There is uncommitted work in the repository as of 2026-10-07. Preserve it. Do no
 - **Backend:** Python 3.14 and FastAPI.
 - **Frontend:** HTML/CSS plus small vanilla JavaScript files served by FastAPI. This avoids adding a separate Node build for the MVP.
 - **Data:** Keep PostgreSQL/pgvector and Elasticsearch as they are.
-- **Workflow:** Explicit Python steps: normalize, retrieve, evaluate, rank, compose, validate, and revise once.
+- **Workflow:** Explicit Python steps: retrieve, evaluate, compose (which keeps the matches and ranks them), validate in code, and try once more at a lower standard.
 - **AI provider boundary:** A small provider-neutral interface with structured Pydantic output.
 - **Jev:** Treat Jev as an evaluator behind that interface. Its API contract is not present in the repository or scope, so the workflow must also run with a fake evaluator until credentials and the exact Jev contract are supplied.
 - **Harness reuse:** Reuse/adapt only the provider-neutral message, retry, fallback, and structured-output patterns from `/Users/sunnywong/sandbox_try`. Do not bring over its autonomous agent loop, memory, scheduler, browser, sandbox, or sub-agent system for the MVP.
@@ -85,12 +85,9 @@ flowchart TB
         Pool["Merge, deduplicate, filter, and cap 30–100 candidates"]
         Evaluate["Evaluate candidates in bounded batches"]
         Scores["Structured theme, mood, scenario, and preference scores"]
-        Rank["Configurable weighted ranking"]
-        Compose["Select, order, and describe the playlist in code"]
-        HardCheck{"Hard constraints pass?"}
-        Review["Review theme, mood, scenario, and diversity"]
-        SoftCheck{"Playlist review passes?"}
-        Revise["Revise using validation issues"]
+        Compose["Keep the matches, rank them, and compose the playlist in code"]
+        Check{"Validator: playlist complete?"}
+        Lower["Second attempt, once: lower the match standard and evaluate more of the pool"]
         Final["Final typed playlist"]
         Failed["Safe workflow failure"]
 
@@ -101,15 +98,11 @@ flowchart TB
         Elasticsearch --> Pool
         Vectors --> Pool
         Catalog --> Pool
-        Pool --> Evaluate --> Scores --> Rank --> Compose --> HardCheck
-        HardCheck -->|"yes"| Review --> SoftCheck
-        HardCheck -->|"no, retry available"| Revise
-        SoftCheck -->|"no, retry available"| Revise
-        Revise -->|"maximum one revision"| Compose
-        Compose -->|"fewer songs than asked for"| Failed
-        HardCheck -->|"no, retry used"| Failed
-        SoftCheck -->|"yes"| Final
-        SoftCheck -->|"no, retry used"| Failed
+        Pool --> Evaluate --> Scores --> Compose --> Check
+        Check -->|"yes"| Final
+        Check -->|"no, attempt left"| Lower
+        Lower -->|"maximum one extra attempt"| Retrieve
+        Check -->|"no, attempts used"| Failed
         Final --> JobStore
         Failed --> JobStore
     end
@@ -121,13 +114,12 @@ flowchart TB
     end
 
     Evaluate -. "uses with short lyric passages" .-> Gateway
-    Review -. "uses selected playlist only" .-> Gateway
 
     Telemetry["Phoenix traces and structured logs"]
     CreateJob -. "request and job events" .-> Telemetry
     Retrieve -. "queries, ranks, and counts" .-> Telemetry
     Evaluate -. "latency, retries, and token usage" .-> Telemetry
-    Compose -. "validation and revision result" .-> Telemetry
+    Check -. "validation and second-attempt result" .-> Telemetry
 ```
 
 Read the graph from top to bottom:
@@ -136,8 +128,8 @@ Read the graph from top to bottom:
 2. The browser submits a structured playlist request. FastAPI immediately creates a job so the browser can show progress instead of waiting on one long request.
 3. The workflow normalizes the request and searches the catalog from several angles. Hybrid retrieval merges lexical, lyric, and semantic results; each search leaves out avoided artists and lifts the songs of preferred artists.
 4. Only the bounded candidate pool and short relevant lyric passages go to the evaluator. Full lyrics for every candidate are not sent to an expensive model.
-5. The ranker combines retrieval signals and structured evaluation scores. The composer is plain code: it picks, orders and describes the songs from this ranked pool, and calls no model.
-6. Code checks hard rules first; a model then reviews softer qualities such as theme fit and diversity. The workflow can revise once, so it cannot loop indefinitely.
+5. The compose step keeps the songs that match, ranks them by their structured evaluation scores, and builds the playlist. It is plain code and calls no model.
+6. A validator, also plain code, checks that the playlist is complete. If too few songs matched, the workflow tries once more with a lower standard: songs may score a little lower on each dimension and more of the pool is evaluated, but the qualification limit and the request itself do not change. It never tries more than once, so it cannot loop indefinitely.
 7. The final playlist or a safe failure is saved in the job store. Browser polling displays the result, while traces and structured logs record how the workflow behaved.
 
 ## What “archive” means in each task
@@ -429,37 +421,33 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 - **Archive:** `PlaylistComposer`, `artist_cap`, `NotEnoughCandidatesError`, `PlaylistDraft`, the three settings in `config.toml` (`playlist_artist_max_share` = 0.3, above 0 and at most 1; `playlist_artist_repeat_penalty_at_min_variability` = 0.0 and `playlist_artist_repeat_penalty_at_max_variability` = 0.15, both at least 0; all uncalibrated, so recheck them with the first human-reviewed baseline, PL-055), and the tests.
 - **Verify:** With enough songs it returns exactly `song_count` unique songs and no artist has more than the cap; an avoided artist's top-scoring song is never chosen; the lowest variability picks the top songs by score and the highest prefers a new artist to a better-scored repeat; every permutation of the input gives the same playlist; fewer choosable songs than asked for raises `NotEnoughCandidatesError` with both counts; every explanation is non-blank; the module imports nothing but the standard library and three project modules (config, models, ranking), so it calls no model or network.
 
-### PL-034 — Add deterministic hard-constraint validation
+### PL-034 — Add the playlist validator
 
-- **Purpose:** Check facts in code instead of asking a model to count or remember hard rules.
-- **Do:** Validate song count, unique IDs, membership in the candidate pool, avoided artists, required fields, and artist cap (the number from the composer's `artist_cap`). The deterministic composer keeps these rules by construction, so this check proves it and holds any later composer to the same rules.
-- **Files to amend/create:** `pop_can/playlist/validation.py`, `pop_can/playlist/models.py`, and `tests/unit/playlist/test_validation.py`.
-- **Archive:** `pop_can/playlist/validation.py` and one test per rule.
-- **Verify:** Each broken rule produces a specific machine-readable issue; a valid playlist returns no hard errors.
+- **Purpose:** Decide in code, without calling a decider or a model, whether the composed playlist can be handed back. This card also replaces the old model review (PL-035) and the old revision module (PL-036).
+- **Do:** Add `PlaylistValidator.validate(request, draft)`, which answers ok or not ok and nothing else. A draft with exactly `song_count` tracks is ok. A missing draft (the composer could not fill the playlist) or a draft with another number of tracks gives one `WRONG_SONG_COUNT` issue. The validator decides nothing about what happens next; the workflow does (PL-037). `FinalPlaylist` gets `standards_lowered`, so the page can say that the standard was lowered. Left out on purpose: checks for duplicate songs, extra songs, avoided artists, the artist cap, pool membership and required fields, because the deterministic composer guarantees them by construction and its tests prove it, so they could never fail; any decider or model call; and any method that revises the request. The unused `IssueCode` members from PL-010 are left in place.
+- **Files to amend/create:** `pop_can/playlist/validator.py`, `pop_can/playlist/models.py`, `tests/unit/playlist/test_validator.py`, and `tests/unit/playlist/test_output_models.py`.
+- **Archive:** `pop_can/playlist/validator.py` and its tests.
+- **Verify:** A complete draft passes; a missing draft and a draft with too few or too many tracks each give one `WRONG_SONG_COUNT` issue; the module imports only the standard library and `pop_can.playlist.models`.
 
-### PL-035 — Add playlist-level model evaluation
+### PL-035 — Dropped: playlist-level model evaluation
 
-- **Purpose:** Judge softer qualities such as theme fit, mood, scenario, and diversity. Playing order and flow are not judged in the MVP.
-- **Do:** Define a structured playlist review with scores, pass/fail, and actionable fixes. A fix names playlist song IDs to drop, with a reason. Do not let the reviewer invent or name replacement songs; the composer refills from the ranked pool.
-- **Files to amend/create:** `pop_can/playlist/reviewer.py`, `pop_can/playlist/models.py`, `pop_can/playlist/prompts/playlist_reviewer.txt`, and `tests/unit/playlist/test_reviewer.py`.
-- **Archive:** Review schema, prompt, and fake-gateway tests.
-- **Verify:** Review output references only playlist IDs, supplies fixes on failure, and validates score ranges.
+- **Why:** The validator calls no decider or model (PL-034), so there is no reviewer, no reviewer prompt and no `playlist_min_acceptance` setting. The number is kept so that later cards do not move.
 
-### PL-036 — Add one bounded revision pass
+### PL-036 — Dropped as a separate card: one bounded revision pass
 
-- **Purpose:** Repair a weak playlist without an open-ended agent loop.
-- **Do:** If hard validation or playlist review fails, allow one configured revision. The composer gives the same playlist for the same input, so a revision changes its input: `compose` takes `excluded_song_ids`, the songs the issues name, and refills from the ranked pool. Validate again and then return success or a clear failure.
-- **Files to amend/create:** `pop_can/playlist/revision.py`, `pop_can/playlist/composer.py`, `pop_can/config.py`, `tests/unit/playlist/test_composer.py`, and `tests/unit/playlist/test_revision.py`.
-- **Archive:** Revision coordinator and tests for pass-first-time, pass-after-revision, and still-failed cases.
-- **Verify:** A test proves the composer is called at most twice and the reviewer/revision limit can never loop forever.
+- **Why:** The second attempt is orchestration, not validation, so the workflow owns it (PL-037). A reviewer's "drop these songs" fixes are gone too, because the deterministic composer cannot produce duplicate or extra songs. The number is kept so that later cards do not move.
 
 ### PL-037 — Assemble `PlaylistWorkflow`
 
-- **Purpose:** Provide one application service that implements the scope’s full sequence.
-- **Do:** Wire normalize, retrieve, evaluate, rank, compose, validate, review, and optional revise behind one method with dependency injection.
-- **Files to amend/create:** `pop_can/playlist/workflow.py`, `pop_can/playlist/__init__.py`, and `tests/unit/playlist/test_workflow.py`.
-- **Archive:** `pop_can/playlist/workflow.py` and an end-to-end unit test using fake search/model dependencies.
-- **Verify:** The test starts with the scope’s request and ends with a typed final playlist of the requested length plus explanations.
+- **Purpose:** Provide one application service that runs a validated request through retrieve, evaluate and compose, checks the result, and tries once more at a lower standard if the playlist is not complete.
+- **Do:** The workflow is an ordered list of stages over one immutable state, so a part is added or removed by editing the list.
+  - **The tray and the stations (`stages.py`):** `WorkflowState` holds `request`, `pool`, `evaluated` (by song id, kept from one attempt to the next), `draft` and `compose_error`. Each `Stage` names the slots it `requires` and `provides` and returns a changed copy of the state. `RetrieveStage` finds the pool. `EvaluateStage` sends only the songs not yet scored to the decider, then judges `match` again for every scored song with its own settings. `ComposeStage` keeps the matches, ranks them (`rank_candidates`) and composes; when the composer cannot fill the playlist it leaves no draft and keeps the composer's message. What each stage needs from outside is a small protocol (`Retriever`, `Evaluator`, `Composer`), so tests plug in fakes.
+  - **The foreman (`workflow.py`):** `PlaylistWorkflow(build_stages, validator, settings)` builds the stage list from a function of the settings and checks it (`check_assembly`): unique names, known slots, every `requires` provided by an earlier stage, and a `draft` at the end. `run(request)` runs the stages, asks the validator, and returns a `FinalPlaylist` or raises `WorkflowFailed` (a code, a safe message and a `retryable` flag). `PlaylistWorkflow.from_settings` assembles the standard list on the real services, sharing one retriever and one decider connection.
+  - **The second attempt:** if the validator says not ok and `revision_limit` (0 or 1) allows it, `lowered_standards(settings)` gives a copy of the settings with `match_min_dimension` replaced by `revision_match_min_dimension` (0.3) and `evaluator_candidates_per_song` by `revision_candidates_per_song` (3.0). The stages are built again from it and run again, keeping the songs already scored. The qualification limit and the request are not changed. Both new settings are in `config.toml`, validated so that the standard can only go down and the look can only go wider, and uncalibrated: recheck them with PL-055.
+  - **Left out on purpose:** the form normalizer (the API runs it before the workflow), tracing and progress (PL-038 and PL-042 hook in at the stage loop), decider usage totals, a model review, and an export from `pop_can/playlist/__init__.py`, which would import the search and database code with every import of the package. The workflow runs without a validator too: any composed draft is then accepted, and a missing draft still gets the second attempt.
+- **Files to amend/create:** `pop_can/playlist/stages.py`, `pop_can/playlist/workflow.py`, `pop_can/config.py`, `config.toml`, `tests/unit/test_config.py`, `tests/unit/playlist/test_stages.py`, `tests/unit/playlist/test_workflow.py`, and `tests/integration/test_playlist_workflow.py` (skipped when the services are not running).
+- **Archive:** `stages.py`, `workflow.py`, the two settings, and the unit and integration tests.
+- **Verify:** With the real stages, evaluator, composer and validator over a fake retriever and a scripted fake decider: a request whose songs meet the usual standard is accepted at once; a request with too few matches succeeds on the second attempt, the songs scored in the first attempt are not sent to the decider again, and the qualification limit still keeps out a disqualified song; a request that is still short after the second attempt raises `WorkflowFailed` carrying the composer's message, after exactly two composer calls; `revision_limit = 0` allows one attempt; a validator that always rejects is asked at most twice; a decider that is down fails at once without a second attempt; the same request gives the same playlist; a stage added to the list changes the result without any change to the workflow; and a removed or misordered stage is reported when the workflow is built.
 
 ### PL-038 — Trace workflow stages and usage
 
@@ -554,7 +542,7 @@ Never archive API keys, `.env` files, full lyric dumps, database dumps containin
 ### PL-049 — Add API-to-workflow integration tests
 
 - **Purpose:** Catch wiring mistakes between HTTP, jobs, and the real workflow service.
-- **Do:** Use real workflow orchestration with the real composer and fake retrieval, evaluator and reviewer dependencies. Test success, not-enough-candidates, evaluator failure, and revision failure.
+- **Do:** Use real workflow orchestration with the real composer and fake retrieval and evaluator dependencies. Test success, success at the lowered standard, not-enough-candidates after the second attempt, and evaluator failure.
 - **Files to amend/create:** `tests/integration/test_playlist_api.py`, `tests/fakes/fake_retriever.py`, and any shared fixtures in `tests/conftest.py`.
 - **Archive:** `tests/integration/test_playlist_api.py`.
 - **Verify:** Tests assert response codes, job terminal states, result shape, and safe errors without calling external services.
