@@ -98,8 +98,14 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.semantic_preferred_artist_boost == 0.05
     assert settings.rrf_k == 60
     assert settings.query_plan_max_count == 3
-    assert settings.match_min_overall == 0.6
+    assert settings.match_min_qualification == 0.5
     assert settings.match_min_dimension == 0.4
+    assert settings.ranking_weight_theme_at_min_variability == 0.6
+    assert settings.ranking_weight_mood_at_min_variability == 0.2
+    assert settings.ranking_weight_scenario_at_min_variability == 0.2
+    assert settings.ranking_weight_theme_at_max_variability == 0.2
+    assert settings.ranking_weight_mood_at_max_variability == 0.6
+    assert settings.ranking_weight_scenario_at_max_variability == 0.2
     assert settings.phoenix_collector_endpoint == "http://localhost:6006"
 
 
@@ -143,8 +149,20 @@ def test_defaults_load_from_an_empty_environment() -> None:
         ),
         ("RRF_K", "30", "rrf_k", 30),
         ("QUERY_PLAN_MAX_COUNT", "2", "query_plan_max_count", 2),
-        ("MATCH_MIN_OVERALL", "0.7", "match_min_overall", 0.7),
+        ("MATCH_MIN_QUALIFICATION", "0.7", "match_min_qualification", 0.7),
         ("MATCH_MIN_DIMENSION", "0.5", "match_min_dimension", 0.5),
+        (
+            "RANKING_WEIGHT_MOOD_AT_MAX_VARIABILITY",
+            "1",
+            "ranking_weight_mood_at_max_variability",
+            1.0,
+        ),
+        (
+            "RANKING_WEIGHT_SCENARIO_AT_MIN_VARIABILITY",
+            "0",
+            "ranking_weight_scenario_at_min_variability",
+            0.0,
+        ),
         (
             "PHOENIX_COLLECTOR_ENDPOINT",
             "http://phoenix:6006",
@@ -261,12 +279,36 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
         ),
         ({"RRF_K": "0"}, "rrf_k"),
         ({"QUERY_PLAN_MAX_COUNT": "0"}, "query_plan_max_count"),
-        ({"MATCH_MIN_OVERALL": "1.1"}, "match_min_overall"),
-        ({"MATCH_MIN_OVERALL": "-0.1"}, "match_min_overall"),
-        ({"MATCH_MIN_OVERALL": "nan"}, "match_min_overall"),
+        ({"MATCH_MIN_QUALIFICATION": "1.1"}, "match_min_qualification"),
+        ({"MATCH_MIN_QUALIFICATION": "-0.1"}, "match_min_qualification"),
+        ({"MATCH_MIN_QUALIFICATION": "nan"}, "match_min_qualification"),
         ({"MATCH_MIN_DIMENSION": "1.1"}, "match_min_dimension"),
         ({"MATCH_MIN_DIMENSION": "-0.1"}, "match_min_dimension"),
         ({"MATCH_MIN_DIMENSION": "nan"}, "match_min_dimension"),
+        (
+            {"RANKING_WEIGHT_THEME_AT_MIN_VARIABILITY": "0"},
+            "ranking_weight_theme_at_min_variability",
+        ),
+        (
+            {"RANKING_WEIGHT_THEME_AT_MAX_VARIABILITY": "0"},
+            "ranking_weight_theme_at_max_variability",
+        ),
+        (
+            {"RANKING_WEIGHT_MOOD_AT_MIN_VARIABILITY": "-0.1"},
+            "ranking_weight_mood_at_min_variability",
+        ),
+        (
+            {"RANKING_WEIGHT_SCENARIO_AT_MAX_VARIABILITY": "-1"},
+            "ranking_weight_scenario_at_max_variability",
+        ),
+        (
+            {"RANKING_WEIGHT_MOOD_AT_MAX_VARIABILITY": "nan"},
+            "ranking_weight_mood_at_max_variability",
+        ),
+        (
+            {"RANKING_WEIGHT_THEME_AT_MIN_VARIABILITY": "inf"},
+            "ranking_weight_theme_at_min_variability",
+        ),
         ({"ELASTICSEARCH_INDEX": "   "}, "elasticsearch_index"),
         ({"APP_ENV": "staging"}, "app_env"),
         ({"EVALUATOR_TIMEOUT_SECONDS": "0"}, "evaluator_timeout_seconds"),

@@ -575,22 +575,27 @@ class EvaluationScores(StrictModel):
         theme: Fit to the requested theme.
         mood: Fit to the requested moods.
         scenario: Fit to the requested scenario.
-        artist_preference: Fit to the preferred artists.
-        overall: Overall relevance to the request.
+        artist_preference: Fit to the preferred artists. It is shown with the
+            song but does not decide the match: a preferred artist lifts a
+            song in retrieval, it does not exclude the others.
+        qualification: The probability, from the evaluator's yes/no question,
+            that the song is appropriate for the playlist. A low value
+            disqualifies the song, whatever its other scores.
     """
 
     theme: Score
     mood: Score | None = None
     scenario: Score | None = None
     artist_preference: Score | None = None
-    overall: Score
+    qualification: Score
 
     def is_match(self, settings: Settings) -> bool:
         """Say whether these scores make a song a match for the request.
 
-        The overall score must reach ``match_min_overall`` and every dimension
-        that was scored must reach ``match_min_dimension``. A dimension that is
-        ``None`` was not asked about and is not checked.
+        The qualification must reach ``match_min_qualification`` and the theme,
+        mood and scenario that were scored must each reach
+        ``match_min_dimension``. A dimension that is ``None`` was not asked
+        about and is not checked. The artist preference is not checked.
 
         Args:
             settings: Settings that hold the two limits.
@@ -598,8 +603,8 @@ class EvaluationScores(StrictModel):
         Returns:
             ``True`` if the song counts as a match.
         """
-        dimensions = (self.theme, self.mood, self.scenario, self.artist_preference)
-        return self.overall >= settings.match_min_overall and all(
+        dimensions = (self.theme, self.mood, self.scenario)
+        return self.qualification >= settings.match_min_qualification and all(
             score >= settings.match_min_dimension
             for score in dimensions
             if score is not None

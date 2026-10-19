@@ -18,9 +18,10 @@ def make_settings(**overrides: object) -> Settings:
         overrides: Settings that replace the pinned ones.
 
     Returns:
-        Settings whose match limits are 0.6 overall and 0.4 per dimension.
+        Settings whose match limits are 0.5 for the qualification and 0.4 per
+        dimension.
     """
-    fields = {"match_min_overall": 0.6, "match_min_dimension": 0.4} | overrides
+    fields = {"match_min_qualification": 0.5, "match_min_dimension": 0.4} | overrides
     return Settings(_env_file=None, **fields)  # type: ignore[arg-type]
 
 
@@ -38,7 +39,7 @@ def scores_with(**overrides: float | None) -> EvaluationScores:
         "mood": 0.8,
         "scenario": 0.8,
         "artist_preference": 0.8,
-        "overall": 0.8,
+        "qualification": 0.8,
     }
     return EvaluationScores.model_validate(fields | overrides)
 
@@ -47,17 +48,16 @@ def scores_with(**overrides: float | None) -> EvaluationScores:
     ("scores", "expected"),
     [
         (
-            scores_with(
-                overall=0.6, theme=0.4, mood=0.4, scenario=0.4, artist_preference=0.4
-            ),
+            scores_with(qualification=0.5, theme=0.4, mood=0.4, scenario=0.4),
             True,
         ),
-        (scores_with(overall=0.59), False),
+        (scores_with(qualification=0.49), False),
         (scores_with(theme=0.39), False),
         (scores_with(mood=0.39), False),
         (scores_with(scenario=0.39), False),
-        (scores_with(artist_preference=0.39), False),
-        (scores_with(theme=0.1, overall=0.9), False),
+        (scores_with(theme=0.1, qualification=0.9), False),
+        (scores_with(theme=1.0, mood=1.0, scenario=1.0, qualification=0.0), False),
+        (scores_with(artist_preference=0.0), True),
         (scores_with(mood=None, scenario=None, artist_preference=None), True),
         (
             scores_with(mood=None, scenario=None, artist_preference=None, theme=0.3),
@@ -66,12 +66,13 @@ def scores_with(**overrides: float | None) -> EvaluationScores:
     ],
     ids=[
         "every limit met exactly",
-        "overall just under",
+        "qualification just under",
         "theme just under",
         "mood just under",
         "scenario just under",
-        "artist just under",
-        "high overall cannot save a poor theme",
+        "high qualification cannot save a poor theme",
+        "perfect scores cannot save a disqualified song",
+        "a song by another artist can still match",
         "unasked dimensions are skipped",
         "theme still checked when alone",
     ],
@@ -79,16 +80,16 @@ def scores_with(**overrides: float | None) -> EvaluationScores:
 def test_is_match_compares_the_scores_with_the_limits(
     scores: EvaluationScores, expected: bool
 ) -> None:
-    """A song matches when overall and every scored dimension reach their limits."""
+    """A song matches when it qualifies and every scored dimension reaches its limit."""
     assert scores.is_match(make_settings()) is expected
 
 
 def test_the_same_scores_match_under_one_limit_and_not_another() -> None:
     """Changing a limit changes the match without a new evaluation."""
-    scores = scores_with(overall=0.7)
+    scores = scores_with(qualification=0.7)
 
-    assert scores.is_match(make_settings(match_min_overall=0.5))
-    assert not scores.is_match(make_settings(match_min_overall=0.9))
+    assert scores.is_match(make_settings(match_min_qualification=0.5))
+    assert not scores.is_match(make_settings(match_min_qualification=0.9))
     assert scores.is_match(make_settings(match_min_dimension=0.8))
     assert not scores.is_match(make_settings(match_min_dimension=0.81))
 
@@ -97,4 +98,10 @@ def test_the_same_scores_match_under_one_limit_and_not_another() -> None:
 def test_a_score_outside_zero_to_one_is_rejected(value: float) -> None:
     """The scale is fixed, so a score outside it cannot be built."""
     with pytest.raises(ValidationError):
-        EvaluationScores(theme=value, overall=0.5)
+        EvaluationScores(theme=value, qualification=0.5)
+
+
+def test_every_song_needs_a_qualification() -> None:
+    """The yes/no question is always asked, so scores without it are incomplete."""
+    with pytest.raises(ValidationError, match="qualification"):
+        EvaluationScores.model_validate({"theme": 0.5})

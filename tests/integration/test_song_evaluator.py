@@ -78,7 +78,12 @@ def test_one_candidate_is_scored_by_the_real_decider(settings: Settings) -> None
 
     scores = result.evaluated.scores
     assert result.evaluated.candidate == candidate
-    for score in (scores.theme, scores.mood, scores.scenario, scores.overall):
+    for score in (
+        scores.theme,
+        scores.mood,
+        scores.scenario,
+        scores.qualification,
+    ):
         assert score is not None
         assert 0 <= score <= 1
     assert scores.artist_preference == 1.0

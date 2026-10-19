@@ -6,19 +6,25 @@ the evaluator's job (see ``pop_can.agent.decider`` for the wire format).
 
 The request is written into the ``state``, so the guiding questions are the
 same for every request and are kept in ``prompts/song_evaluator.toml``, one per
-score. The artist preference is not asked: code compares the song's singers
-with the preferred artists, which is a fact rather than a judgment.
+score. The theme, mood and scenario questions are rated against levels. The
+``qualification`` question is a yes/no question whose wording holds the criteria
+for disqualifying a song. The artist preference is not asked: code compares the
+song's singers with the preferred artists, which is a fact rather than a
+judgment.
 """
 
 import tomllib
 from collections.abc import Mapping
 
+from pydantic import TypeAdapter
+
 from pop_can.agent.decider import (
+    DeciderAnswer,
     DeciderQuestion,
     DeciderRequest,
     DeciderResponse,
+    NoulAnswer,
     ScoreAnswer,
-    ScoreQuestion,
 )
 from pop_can.config import Settings
 from pop_can.playlist.models import (
@@ -30,22 +36,24 @@ from pop_can.playlist.models import (
 from pop_can.playlist.prompts import load_prompt
 
 
-def load_questions() -> dict[str, ScoreQuestion]:
+def load_questions() -> dict[str, DeciderQuestion]:
     """Read the guiding questions from ``prompts/song_evaluator.toml``.
 
     Returns:
-        The questions by name, each rated against ordered levels of agreement.
+        The questions by name: theme, mood and scenario are rated against
+        ordered levels of agreement, and qualification is a yes/no question.
         Each name is a field of ``EvaluationScores``.
     """
     tables = tomllib.loads(load_prompt("song_evaluator.toml"))
-    return {name: ScoreQuestion.model_validate(table) for name, table in tables.items()}
+    adapter: TypeAdapter[DeciderQuestion] = TypeAdapter(DeciderQuestion)
+    return {name: adapter.validate_python(table) for name, table in tables.items()}
 
 
 def asked_questions(request: PlaylistRequest) -> list[str]:
     """Name the questions to ask for a request.
 
-    Theme and overall are always asked. Mood and scenario are asked only when
-    the request gives one.
+    Theme and qualification are always asked. Mood and scenario are asked only
+    when the request gives one.
 
     Args:
         request: The playlist request.
@@ -57,7 +65,7 @@ def asked_questions(request: PlaylistRequest) -> list[str]:
         "theme": True,
         "mood": bool(request.mood),
         "scenario": request.scenario is not None,
-        "overall": True,
+        "qualification": True,
     }
     return [name for name, is_asked in asked.items() if is_asked]
 
@@ -146,6 +154,28 @@ def artist_preference_score(
     return 1.0 if sung_by_preferred else 0.0
 
 
+def answer_value(name: str, answer: DeciderAnswer) -> float:
+    """Read the 0-1 value out of the answer to one question.
+
+    Args:
+        name: The question's name. ``qualification`` is a yes/no question and
+            every other question is rated against levels.
+        answer: The decider's answer to it.
+
+    Returns:
+        For a yes/no question, the probability of yes. For a rated question,
+        how far up the levels the answer is: 0 for the lowest level and 1 for
+        the highest.
+
+    Raises:
+        ValueError: If the answer is not of the kind the question asks for.
+    """
+    expected = NoulAnswer if name == "qualification" else ScoreAnswer
+    if not isinstance(answer, expected):
+        raise ValueError(f"Decider gave a {answer.type} answer to {name!r}")
+    return answer.noul if isinstance(answer, NoulAnswer) else answer.fraction
+
+
 def evaluated_from_response(
     response: DeciderResponse,
     request: PlaylistRequest,
@@ -154,10 +184,9 @@ def evaluated_from_response(
 ) -> EvaluatedCandidate:
     """Turn the decider's answers into an evaluated candidate.
 
-    The answers must be exactly those the request calls for, each a rating
-    against levels. A score is how far up the levels the answer is: 0 for the
-    lowest level and 1 for the highest. ``match`` comes from the scores and the
-    limits in ``settings``.
+    The answers must be exactly those the request calls for, each of the kind
+    its question asks for (see ``answer_value``). ``match`` comes from the
+    scores and the limits in ``settings``.
 
     Args:
         response: What the decider returned for ``candidate``.
@@ -170,7 +199,7 @@ def evaluated_from_response(
 
     Raises:
         ValueError: If a question was not answered, an answer was not asked
-            for, or an answer is not a rating against levels.
+            for, or an answer is not of the kind its question asks for.
     """
     asked = set(asked_questions(request))
     answered = set(response.answers)
@@ -178,17 +207,15 @@ def evaluated_from_response(
         raise ValueError(
             f"Decider answered {sorted(answered)}, but {sorted(asked)} were asked"
         )
-    points: dict[str, float] = {}
-    for name, answer in response.answers.items():
-        if not isinstance(answer, ScoreAnswer):
-            raise ValueError(f"Decider gave a {answer.type} answer to {name!r}")
-        points[name] = answer.fraction
+    points = {
+        name: answer_value(name, answer) for name, answer in response.answers.items()
+    }
     scores = EvaluationScores(
         theme=points["theme"],
         mood=points.get("mood"),
         scenario=points.get("scenario"),
         artist_preference=artist_preference_score(request, candidate),
-        overall=points["overall"],
+        qualification=points["qualification"],
     )
     return EvaluatedCandidate(
         candidate=candidate, scores=scores, match=scores.is_match(settings)

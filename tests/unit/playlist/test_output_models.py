@@ -100,21 +100,23 @@ def make_playlist() -> FinalPlaylist:
             302,
             "Paper Lanterns",
             ["The Quiet Meadows"],
-            EvaluationScores(theme=0.91, mood=0.85, scenario=0.7, overall=0.88),
+            EvaluationScores(theme=0.91, mood=0.85, scenario=0.7, qualification=0.88),
             "Opens softly and sets a hopeful mood.",
         ),
         make_track(
             117,
             "Night Bus Home",
             ["Lena Harbor"],
-            EvaluationScores(theme=0.8, mood=0.75, artist_preference=1.0, overall=0.82),
+            EvaluationScores(
+                theme=0.8, mood=0.75, artist_preference=1.0, qualification=0.82
+            ),
             "A late-night journey that suits the driving scenario.",
         ),
         make_track(
             245,
             "Second Spring",
             ["Lena Harbor", "Miro Vale"],
-            EvaluationScores(theme=0.95, overall=0.9),
+            EvaluationScores(theme=0.95, qualification=0.9),
             "Closes the playlist on a fresh start.",
         ),
     ]
@@ -163,12 +165,16 @@ def test_round_trip_keeps_scores(playlist: FinalPlaylist) -> None:
 
     first, second, third = (track.scores for track in restored.tracks)
     assert first == EvaluationScores(
-        theme=0.91, mood=0.85, scenario=0.7, artist_preference=None, overall=0.88
+        theme=0.91,
+        mood=0.85,
+        scenario=0.7,
+        artist_preference=None,
+        qualification=0.88,
     )
     assert second.artist_preference == 1.0
     assert second.scenario is None
     assert third.mood is None
-    assert third.overall == 0.9
+    assert third.qualification == 0.9
 
 
 def test_round_trip_keeps_explanations_and_validation(playlist: FinalPlaylist) -> None:
@@ -282,7 +288,7 @@ def test_evaluated_candidate_round_trips_with_its_passages() -> None:
     """The candidate with its passages, the scores and the match all survive."""
     evaluated = EvaluatedCandidate(
         candidate=make_candidate(),
-        scores=EvaluationScores(theme=0.8, overall=0.8),
+        scores=EvaluationScores(theme=0.8, qualification=0.8),
         match=True,
     )
 
@@ -301,7 +307,7 @@ def test_a_playlist_with_repeated_songs_can_still_be_represented() -> None:
         117,
         "Night Bus Home",
         ["Lena Harbor"],
-        EvaluationScores(theme=0.8, overall=0.8),
+        EvaluationScores(theme=0.8, qualification=0.8),
         "Fits.",
     )
     issue = ValidationIssue(
@@ -338,7 +344,7 @@ def test_passed_is_not_written_to_json() -> None:
 @pytest.mark.parametrize("value", [0.0, 1.0])
 def test_scores_at_the_ends_of_the_scale_are_accepted(value: float) -> None:
     """Both 0 and 1 are valid scores."""
-    scores = EvaluationScores(theme=value, mood=value, overall=value)
+    scores = EvaluationScores(theme=value, mood=value, qualification=value)
 
     assert scores.theme == value
     assert scores.mood == value
@@ -347,8 +353,8 @@ def test_scores_at_the_ends_of_the_scale_are_accepted(value: float) -> None:
 @pytest.mark.parametrize("value", [-0.01, 1.01, math.nan, math.inf, -math.inf])
 def test_scores_outside_zero_to_one_are_rejected(value: float) -> None:
     """Out-of-range and non-finite scores are rejected on every dimension."""
-    for field in ("theme", "mood", "scenario", "artist_preference", "overall"):
-        fields = {"theme": 0.5, "overall": 0.5} | {field: value}
+    for field in ("theme", "mood", "scenario", "artist_preference", "qualification"):
+        fields = {"theme": 0.5, "qualification": 0.5} | {field: value}
         with pytest.raises(ValidationError) as excinfo:
             EvaluationScores.model_validate(fields)
         assert excinfo.value.errors()[0]["loc"] == (field,)
@@ -387,7 +393,7 @@ def test_non_finite_retrieval_scores_are_rejected(field: str) -> None:
         ),
         pytest.param(
             lambda: make_track(
-                1, "Song", [], EvaluationScores(theme=0.5, overall=0.5), " "
+                1, "Song", [], EvaluationScores(theme=0.5, qualification=0.5), " "
             ),
             ("explanation",),
             id="explanation",
@@ -452,7 +458,7 @@ def test_passage_ids_must_be_unique_within_a_candidate() -> None:
     [
         (SongSummary, {"song_id": 1, "title": "Song", "album": "Extra"}),
         (RetrievalSignals, {"bm25": 1.0}),
-        (EvaluationScores, {"theme": 0.5, "overall": 0.5, "vibe": 0.5}),
+        (EvaluationScores, {"theme": 0.5, "qualification": 0.5, "vibe": 0.5}),
         (ValidationResult, {"issues": [], "passed": True}),
     ],
     ids=["song", "signals", "scores", "validation"],

@@ -8,7 +8,12 @@ import re
 
 import pytest
 
-from pop_can.agent.decider import DeciderResponse, ScoreQuestion
+from pop_can.agent.decider import (
+    DeciderQuestion,
+    DeciderResponse,
+    NoulQuestion,
+    ScoreQuestion,
+)
 from pop_can.config import Settings
 from pop_can.playlist.evaluation import (
     artist_preference_score,
@@ -28,11 +33,12 @@ from pop_can.playlist.models import (
 )
 from pop_can.playlist.prompts import load_prompt
 
-QUESTIONS = {
+QUESTIONS: dict[str, DeciderQuestion] = {
     name: ScoreQuestion(instructions=f"{name}?", criteria=["low", "middle", "high"])
-    for name in ("theme", "mood", "scenario", "overall")
-}
+    for name in ("theme", "mood", "scenario")
+} | {"qualification": NoulQuestion(instructions="qualification?")}
 LEGEND = {"0": "lowest", "1": "low", "2": "middle", "3": "high", "4": "highest"}
+CRITERIA = ["low", "middle", "high"]
 
 
 def make_settings(**overrides: object) -> Settings:
@@ -42,9 +48,10 @@ def make_settings(**overrides: object) -> Settings:
         overrides: Settings that replace the pinned ones.
 
     Returns:
-        Settings whose match limits are 0.6 overall and 0.4 per dimension.
+        Settings whose match limits are 0.5 for the qualification and 0.4 per
+        dimension.
     """
-    fields = {"match_min_overall": 0.6, "match_min_dimension": 0.4} | overrides
+    fields = {"match_min_qualification": 0.5, "match_min_dimension": 0.4} | overrides
     return Settings(_env_file=None, **fields)  # type: ignore[arg-type]
 
 
@@ -101,12 +108,14 @@ def make_candidate(
     )
 
 
-def make_response(**levels: float) -> DeciderResponse:
-    """Build a decider response that rates each named question on five levels.
+def make_response(**answers: float) -> DeciderResponse:
+    """Build a decider response that answers each named question.
 
     Args:
-        levels: Question names mapped to the expected level to answer with,
-            from 0 (lowest) to 4 (highest).
+        answers: Question names mapped to what to answer with. The
+            qualification, a yes/no question, is answered with the probability
+            of yes. Every other question is rated on five levels and is
+            answered with the expected level, from 0 (lowest) to 4 (highest).
 
     Returns:
         The response, in the shape the decider documents.
@@ -115,8 +124,12 @@ def make_response(**levels: float) -> DeciderResponse:
         {
             "model": "strands-decider-2B-qwen3.5-v1-2610",
             "answers": {
-                name: {"type": "score", "score": level, "legend": LEGEND}
-                for name, level in levels.items()
+                name: (
+                    {"type": "noul", "noul": value}
+                    if name == "qualification"
+                    else {"type": "score", "score": value, "legend": LEGEND}
+                )
+                for name, value in answers.items()
             },
             "usage": {"input_tokens": 2995, "output_tokens": 2},
             "latency_ms": 33705.96,
@@ -124,17 +137,31 @@ def make_response(**levels: float) -> DeciderResponse:
     )
 
 
-FULL_ANSWERS = {"theme": 3.6, "mood": 3.2, "scenario": 2.8, "overall": 3.4}
+FULL_ANSWERS = {"theme": 3.6, "mood": 3.2, "scenario": 2.8, "qualification": 0.9}
 
 
-def test_the_questions_file_has_one_rated_question_per_asked_score() -> None:
-    """The questions are named after the scores and rated against levels."""
+def test_the_questions_file_has_one_question_per_asked_score() -> None:
+    """The questions are named after the scores; only the qualification is yes/no."""
     questions = load_questions()
 
-    assert set(questions) == {"theme", "mood", "scenario", "overall"}
+    assert set(questions) == {"theme", "mood", "scenario", "qualification"}
     assert set(questions) < set(EvaluationScores.model_fields)
-    assert {question.type for question in questions.values()} == {"score"}
-    assert all(len(question.criteria) >= 2 for question in questions.values())
+    assert {name: question.type for name, question in questions.items()} == {
+        "theme": "score",
+        "mood": "score",
+        "scenario": "score",
+        "qualification": "noul",
+    }
+    rated = [q for q in questions.values() if isinstance(q, ScoreQuestion)]
+    assert all(len(question.criteria) >= 2 for question in rated)
+
+
+def test_the_qualification_question_spells_out_when_to_disqualify() -> None:
+    """The criteria for a no are in the question, which is the same for every song."""
+    instructions = load_questions()["qualification"].instructions
+
+    assert "unsuitable" in instructions
+    assert "unrelated" in instructions
 
 
 def test_loading_a_prompt_file_that_does_not_exist_fails() -> None:
@@ -174,18 +201,20 @@ def test_the_state_says_when_a_song_has_no_text() -> None:
 
 
 def test_the_request_to_the_decider_has_the_documented_shape() -> None:
-    """The request serializes to a state and named questions with levels."""
+    """The request serializes to a state and named questions."""
     sent = build_decider_request(make_request(), make_candidate(), QUESTIONS)
 
     assert sent.model_dump(mode="json") == {
         "state": build_state(make_request(), make_candidate()),
         "questions": {
-            name: {
+            "theme": {"type": "score", "instructions": "theme?", "criteria": CRITERIA},
+            "mood": {"type": "score", "instructions": "mood?", "criteria": CRITERIA},
+            "scenario": {
                 "type": "score",
-                "instructions": question.instructions,
-                "criteria": question.criteria,
-            }
-            for name, question in QUESTIONS.items()
+                "instructions": "scenario?",
+                "criteria": CRITERIA,
+            },
+            "qualification": {"type": "noul", "instructions": "qualification?"},
         },
     }
 
@@ -194,14 +223,14 @@ def test_only_the_questions_the_request_calls_for_are_asked() -> None:
     """Mood and scenario are asked only when the request gives them."""
     request = make_request(mood=[], scenario=None)
 
-    assert asked_questions(request) == ["theme", "overall"]
+    assert asked_questions(request) == ["theme", "qualification"]
     sent = build_decider_request(request, make_candidate(), QUESTIONS)
-    assert list(sent.questions) == ["theme", "overall"]
+    assert list(sent.questions) == ["theme", "qualification"]
 
 
 def test_a_missing_guiding_question_is_an_error() -> None:
     """A request that needs a question the file lacks cannot be built."""
-    questions = {name: QUESTIONS[name] for name in ("theme", "overall")}
+    questions = {name: QUESTIONS[name] for name in ("theme", "qualification")}
 
     with pytest.raises(ValueError, match=r"\['mood', 'scenario'\]"):
         build_decider_request(make_request(), make_candidate(), questions)
@@ -218,7 +247,7 @@ def test_the_answers_become_scores_and_a_match() -> None:
 
     assert evaluated.candidate == candidate
     assert evaluated.scores == EvaluationScores(
-        theme=0.9, mood=0.8, scenario=0.7, artist_preference=1.0, overall=0.85
+        theme=0.9, mood=0.8, scenario=0.7, artist_preference=1.0, qualification=0.9
     )
     assert evaluated.match is True
 
@@ -228,13 +257,13 @@ def test_dimensions_the_request_does_not_ask_about_stay_empty() -> None:
     request = make_request(mood=[], scenario=None, preferred_artists=[])
 
     evaluated = evaluated_from_response(
-        make_response(theme=3.6, overall=3.4),
+        make_response(theme=3.6, qualification=0.9),
         request,
         make_candidate(),
         make_settings(),
     )
 
-    assert evaluated.scores == EvaluationScores(theme=0.9, overall=0.85)
+    assert evaluated.scores == EvaluationScores(theme=0.9, qualification=0.9)
 
 
 @pytest.mark.parametrize(
@@ -249,30 +278,73 @@ def test_a_score_is_how_far_up_the_levels_the_answer_is(
     request = make_request(mood=[], scenario=None, preferred_artists=[])
 
     evaluated = evaluated_from_response(
-        make_response(theme=level, overall=level),
+        make_response(theme=level, qualification=0.9),
         request,
         make_candidate(),
         make_settings(),
     )
 
     assert evaluated.scores.theme == pytest.approx(expected)
-    assert evaluated.scores.overall == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("probability", [0.0, 0.3, 1.0])
+def test_the_qualification_is_the_probability_of_yes(probability: float) -> None:
+    """A yes/no answer is kept as it is: the probability that the song qualifies."""
+    request = make_request(mood=[], scenario=None, preferred_artists=[])
+
+    evaluated = evaluated_from_response(
+        make_response(theme=3.6, qualification=probability),
+        request,
+        make_candidate(),
+        make_settings(),
+    )
+
+    assert evaluated.scores.qualification == probability
+
+
+def test_a_song_the_evaluator_disqualifies_is_not_a_match() -> None:
+    """Perfect scores cannot save a song that the evaluator says does not qualify."""
+    answers = {"theme": 4, "mood": 4, "scenario": 4, "qualification": 0.1}
+
+    evaluated = evaluated_from_response(
+        make_response(**answers), make_request(), make_candidate(), make_settings()
+    )
+
+    assert evaluated.scores.theme == 1.0
+    assert evaluated.match is False
 
 
 def test_a_yes_no_answer_to_a_rated_question_is_an_error() -> None:
-    """The questions ask for a rating, so another kind of answer is refused."""
+    """A rated question needs a rating, so a yes/no answer is refused."""
     request = make_request(mood=[], scenario=None, preferred_artists=[])
     response = DeciderResponse.model_validate(
         {
             "model": "strands-decider",
             "answers": {
                 "theme": {"type": "noul", "noul": 0.9},
-                "overall": {"type": "score", "score": 3.4, "legend": LEGEND},
+                "qualification": {"type": "noul", "noul": 0.9},
             },
         }
     )
 
     with pytest.raises(ValueError, match="noul answer to 'theme'"):
+        evaluated_from_response(response, request, make_candidate(), make_settings())
+
+
+def test_a_rating_of_the_qualification_is_an_error() -> None:
+    """The qualification is a yes/no question, so a rating is refused."""
+    request = make_request(mood=[], scenario=None, preferred_artists=[])
+    response = DeciderResponse.model_validate(
+        {
+            "model": "strands-decider",
+            "answers": {
+                "theme": {"type": "score", "score": 3.6, "legend": LEGEND},
+                "qualification": {"type": "score", "score": 3.4, "legend": LEGEND},
+            },
+        }
+    )
+
+    with pytest.raises(ValueError, match="score answer to 'qualification'"):
         evaluated_from_response(response, request, make_candidate(), make_settings())
 
 
@@ -282,14 +354,14 @@ def test_the_same_answers_match_under_one_limit_and_not_another() -> None:
     candidate = make_candidate()
     response = make_response(**FULL_ANSWERS)
 
-    lenient = make_settings(match_min_overall=0.5)
-    strict = make_settings(match_min_overall=0.9)
+    lenient = make_settings(match_min_qualification=0.5)
+    strict = make_settings(match_min_qualification=0.95)
 
     assert evaluated_from_response(response, request, candidate, lenient).match
     assert not evaluated_from_response(response, request, candidate, strict).match
 
 
-@pytest.mark.parametrize("missing", ["theme", "mood", "scenario", "overall"])
+@pytest.mark.parametrize("missing", ["theme", "mood", "scenario", "qualification"])
 def test_an_unanswered_question_is_an_error(missing: str) -> None:
     """Every question that was asked must be answered."""
     answers = {name: value for name, value in FULL_ANSWERS.items() if name != missing}
@@ -306,7 +378,7 @@ def test_an_answer_to_a_question_not_asked_is_an_error() -> None:
 
     expected = re.escape(
         f"answered {sorted(FULL_ANSWERS)}, "
-        "but ['overall', 'scenario', 'theme'] were asked"
+        "but ['qualification', 'scenario', 'theme'] were asked"
     )
     with pytest.raises(ValueError, match=expected):
         evaluated_from_response(

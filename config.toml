@@ -71,13 +71,33 @@ rrf_k = 60
 # mood, and with the scenario.
 query_plan_max_count = 3
 
-# When an evaluated song counts as a match. The decider rates a song against
-# levels of agreement; a score is how far up those levels it landed, from 0 for
-# the lowest level to 1 for the highest, so 0.5 is the middle level. Code compares
-# the scores with these two limits, so they can be changed without evaluating
-# again. A match has an overall score of at least match_min_overall, and every
-# dimension the request asked about (theme, mood, scenario, artist preference)
-# scores at least match_min_dimension. Starting values: calibrate them against
-# the labeled set, and again if the model or the levels change.
-match_min_overall = 0.6
+# When an evaluated song counts as a match. The decider rates a song's theme,
+# mood and scenario against levels of agreement; a score is how far up those
+# levels it landed, from 0 for the lowest level to 1 for the highest, so 0.5 is
+# the middle level. It also answers a yes/no question, whether the song is
+# appropriate for the playlist; the qualification is its probability of yes. Code
+# compares the scores with these two limits, so they can be changed without
+# evaluating again. A match has a qualification of at least
+# match_min_qualification, and every dimension the request asked about (theme,
+# mood, scenario) scores at least match_min_dimension. The artist preference is
+# not checked. Starting values: calibrate them against the labeled set, and again
+# if the model or the levels change.
+match_min_qualification = 0.5
 match_min_dimension = 0.4
+
+# How the theme, mood and scenario scores of a matched song are combined into the
+# score that ranks it: a weighted average, so only the ratio between the weights
+# matters and they need not add up to 1. There are two sets of weights, one for a
+# request with the lowest variability and one for the highest ("Familiar" to
+# "Surprise me"); a request in between gets weights in proportion to where its
+# variability lies between request_variability_min and request_variability_max.
+# A mood or scenario the request did not ask about is left out and the other
+# weights share its place. The theme is always scored, so its weights must be
+# above 0. Starting values, not calibrated: the more a request wants to be
+# surprised, the more the mood counts and the less the theme.
+ranking_weight_theme_at_min_variability = 0.6
+ranking_weight_mood_at_min_variability = 0.2
+ranking_weight_scenario_at_min_variability = 0.2
+ranking_weight_theme_at_max_variability = 0.2
+ranking_weight_mood_at_max_variability = 0.6
+ranking_weight_scenario_at_max_variability = 0.2

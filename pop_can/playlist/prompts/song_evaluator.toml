@@ -1,11 +1,14 @@
 # Guiding questions the Strands decider answers for each song. The request and
 # the song are in the state it is sent, so these questions are the same for every
-# request. Each key is a field of EvaluationScores. Each question is rated
+# request. Each key is a field of EvaluationScores. A "score" question is rated
 # against five levels of agreement, listed from the lowest to the highest; the
-# decider returns where the song falls between them. The artist preference is not
-# asked: code compares the song's singers with the preferred artists.
+# decider returns where the song falls between them. The "noul" question is a
+# yes/no question; the decider returns the probability of yes. The artist
+# preference is not asked: code compares the song's singers with the preferred
+# artists.
 
 [theme]
+type = "score"
 instructions = "Judging only from the lyrics and description given, how much is the song about the requested theme?"
 criteria = [
     "Not about the theme at all",
@@ -16,6 +19,7 @@ criteria = [
 ]
 
 [mood]
+type = "score"
 instructions = "Judging only from the lyrics and description given, how well does the song express the requested mood?"
 criteria = [
     "Expresses none of the mood, or the opposite",
@@ -26,6 +30,7 @@ criteria = [
 ]
 
 [scenario]
+type = "score"
 instructions = "Judging only from the lyrics and description given, how well would the song suit the requested listening scenario?"
 criteria = [
     "Does not suit the scenario at all",
@@ -35,12 +40,8 @@ criteria = [
     "Suits the scenario perfectly",
 ]
 
-[overall]
-instructions = "How good a pick is the song for this playlist request?"
-criteria = [
-    "A poor pick",
-    "A weak pick",
-    "An acceptable pick",
-    "A good pick",
-    "An excellent pick",
-]
+# The criteria for disqualifying a song are spelled out here, because they are
+# the same for every request.
+[qualification]
+type = "noul"
+instructions = "Judging only from the lyrics and description given, is the song appropriate to include in the playlist? Answer no if the lyrics are explicit, violent, hateful or otherwise unsuitable for a shared playlist, or if the song is clearly unrelated to the request or the opposite of what it asks for. Otherwise answer yes."

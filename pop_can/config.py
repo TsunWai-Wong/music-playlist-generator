@@ -113,11 +113,25 @@ class Settings(BaseSettings):
         query_plan_max_count: Most search queries built from one playlist
             request. When the request would give more, the later ones are
             dropped and the theme query is always kept.
-        match_min_overall: Lowest overall score, from 0 to 1, at which an
-            evaluated song counts as a match for the request.
+        match_min_qualification: Lowest qualification, from 0 to 1 (the
+            probability that the evaluator says the song is appropriate for the
+            playlist), at which an evaluated song counts as a match.
         match_min_dimension: Lowest score, from 0 to 1, that every dimension the
-            request asked about (theme, mood, scenario, artist preference) may
-            have for an evaluated song to count as a match.
+            request asked about (theme, mood, scenario) may have for an
+            evaluated song to count as a match.
+        ranking_weight_theme_at_min_variability: Weight of the theme score in
+            a song's ranking score for a request with the lowest variability.
+            Above 0, because the theme is always scored.
+        ranking_weight_mood_at_min_variability: The same for the mood score.
+        ranking_weight_scenario_at_min_variability: The same for the scenario
+            score.
+        ranking_weight_theme_at_max_variability: Weight of the theme score for
+            a request with the highest variability. Above 0.
+        ranking_weight_mood_at_max_variability: The same for the mood score.
+        ranking_weight_scenario_at_max_variability: The same for the scenario
+            score. A request between the two extremes gets weights between
+            the two sets, in proportion to where its variability lies in the
+            request variability range. Weights need not add up to 1.
         phoenix_collector_endpoint: OpenTelemetry collector (Phoenix) URL.
     """
 
@@ -171,8 +185,15 @@ class Settings(BaseSettings):
 
     query_plan_max_count: int = Field(ge=1)
 
-    match_min_overall: float = Field(ge=0, le=1, allow_inf_nan=False)
+    match_min_qualification: float = Field(ge=0, le=1, allow_inf_nan=False)
     match_min_dimension: float = Field(ge=0, le=1, allow_inf_nan=False)
+
+    ranking_weight_theme_at_min_variability: float = Field(gt=0, allow_inf_nan=False)
+    ranking_weight_mood_at_min_variability: float = Field(ge=0, allow_inf_nan=False)
+    ranking_weight_scenario_at_min_variability: float = Field(ge=0, allow_inf_nan=False)
+    ranking_weight_theme_at_max_variability: float = Field(gt=0, allow_inf_nan=False)
+    ranking_weight_mood_at_max_variability: float = Field(ge=0, allow_inf_nan=False)
+    ranking_weight_scenario_at_max_variability: float = Field(ge=0, allow_inf_nan=False)
 
     phoenix_collector_endpoint: NonBlankStr = "http://localhost:6006"
 

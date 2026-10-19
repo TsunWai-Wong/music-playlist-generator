@@ -47,7 +47,7 @@ Verified against the installed `strands_decider` package (`schema.py`,
 | --- | --- |
 | Endpoint | `POST {DECIDER_URL}/v1/systemone`; `GET {DECIDER_URL}/health` |
 | Request | `{"state": ..., "questions": {name: {type, instructions, criteria?}}, "model"?: str}` |
-| Question types | `noul` (yes/no), `choice`, `score` (2–10 ordered levels); this project uses `score` |
+| Question types | `noul` (yes/no), `choice`, `score` (2–10 ordered levels); this project uses `score` for theme, mood and scenario and `noul` for the qualification (added in PL-032) |
 | Response | `{"model", "answers": {name: {...}}, "usage": {input_tokens, output_tokens}, "latency_ms"}`; `latency_ms` is added by the server |
 | Score answer | `score` is the expected level index (0 to L−1) with a `legend`; this project divides by L−1 |
 | Caller error | HTTP 422 with a `detail` text (for example a question with too many options) |
@@ -84,6 +84,20 @@ match limits in `config.toml` were set for the local 2B model and must be
 calibrated again for a different model. Third-party guides also report that
 TypeSafe paused new sign-ups in late September 2026; DigitalOcean, OpenRouter
 and Vercel are reported as other routes to the same model.
+
+### The `noul` qualification question (PL-032)
+
+Checked offline on 2026-10-15 against the installed package: the request this
+project builds (three `score` questions and the `noul` qualification) validates
+as a `strands_decider.schema.SystemOneRequest`, and a `NoulAnswer` serialized by
+the package (`{"type": "noul", "noul": 0.83}`) is read by `DeciderResponse`.
+**Not yet verified:** a real model's answer to the qualification question. No
+decider was running, so neither the answer quality (a 2B model's yes/no
+probabilities may cluster near 0 or 1, which makes `match_min_qualification`
+hard to set) nor the added latency has been measured. Run
+`tests/integration/test_song_evaluator.py` against a running decider and
+record the numbers here. The measurements below were taken with four score
+questions per call, before the `overall` question was replaced.
 
 ## Measurements
 

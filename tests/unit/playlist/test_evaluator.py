@@ -16,6 +16,7 @@ from pop_can.agent.decider import (
     DeciderRequest,
     DeciderResponse,
     HttpDecider,
+    NoulQuestion,
     RetryingDecider,
     ScoreQuestion,
 )
@@ -37,8 +38,8 @@ from pop_can.playlist.models import (
 LEGEND = {"0": "lowest", "1": "low", "2": "middle", "3": "high", "4": "highest"}
 QUESTIONS: dict[str, DeciderQuestion] = {
     name: ScoreQuestion(instructions=f"{name}?", criteria=["low", "middle", "high"])
-    for name in ("theme", "mood", "scenario", "overall")
-}
+    for name in ("theme", "mood", "scenario")
+} | {"qualification": NoulQuestion(instructions="qualification?")}
 
 
 class FakeDecider:
@@ -76,9 +77,10 @@ def make_settings(**overrides: object) -> Settings:
         overrides: Settings that replace the pinned ones.
 
     Returns:
-        Settings whose match limits are 0.6 overall and 0.4 per dimension.
+        Settings whose match limits are 0.5 for the qualification and 0.4 per
+        dimension.
     """
-    fields = {"match_min_overall": 0.6, "match_min_dimension": 0.4} | overrides
+    fields = {"match_min_qualification": 0.5, "match_min_dimension": 0.4} | overrides
     return Settings(_env_file=None, **fields)  # type: ignore[arg-type]
 
 
@@ -126,11 +128,13 @@ def make_candidate(song_id: int = 117) -> SongCandidate:
     )
 
 
-def make_response(**levels: float) -> DeciderResponse:
-    """Build a response that rates each named question on five levels.
+def make_response(**answers: float) -> DeciderResponse:
+    """Build a response that answers each named question.
 
     Args:
-        levels: Question names mapped to the expected level, from 0 to 4.
+        answers: Question names mapped to the answer. The qualification, a
+            yes/no question, is answered with the probability of yes; every
+            other question with the expected level, from 0 to 4.
 
     Returns:
         The response.
@@ -139,8 +143,12 @@ def make_response(**levels: float) -> DeciderResponse:
         {
             "model": "strands-decider-2B-qwen3.5-v1-2610",
             "answers": {
-                name: {"type": "score", "score": level, "legend": LEGEND}
-                for name, level in levels.items()
+                name: (
+                    {"type": "noul", "noul": value}
+                    if name == "qualification"
+                    else {"type": "score", "score": value, "legend": LEGEND}
+                )
+                for name, value in answers.items()
             },
             "usage": {"input_tokens": 630, "output_tokens": 4},
             "latency_ms": 1234.5,
@@ -148,7 +156,7 @@ def make_response(**levels: float) -> DeciderResponse:
     )
 
 
-FULL_ANSWERS = {"theme": 3.6, "mood": 3.2, "scenario": 2.8, "overall": 3.4}
+FULL_ANSWERS = {"theme": 3.6, "mood": 3.2, "scenario": 2.8, "qualification": 0.9}
 
 
 def make_evaluator(
@@ -233,7 +241,7 @@ def test_a_decider_error_becomes_an_evaluator_error_that_keeps_the_flag(
 
 def test_answers_that_do_not_match_the_questions_are_not_retryable() -> None:
     """A reply to the wrong questions will not improve when repeated."""
-    evaluator, _ = make_evaluator(make_response(theme=3.0, overall=3.0))
+    evaluator, _ = make_evaluator(make_response(theme=3.0, qualification=0.9))
 
     with pytest.raises(EvaluatorError) as caught:
         evaluator.evaluate(make_request(), make_candidate(song_id=7))
@@ -279,7 +287,12 @@ def test_from_settings_builds_a_decider_client_from_the_settings() -> None:
     assert http_decider.api_key is not None
     assert http_decider.api_key.get_secret_value() == "dk-test"
     assert evaluator.settings is settings
-    assert set(evaluator.questions) == {"theme", "mood", "scenario", "overall"}
+    assert set(evaluator.questions) == {
+        "theme",
+        "mood",
+        "scenario",
+        "qualification",
+    }
 
 
 def pool(count: int) -> list[SongCandidate]:
