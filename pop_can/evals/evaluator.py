@@ -1,193 +1,757 @@
-from collections import Counter
-from pydantic import BaseModel
-from typing import Literal, Callable, List
-from tqdm import tqdm
-import json
+"""Measure how well search and the song evaluator (the decider) work.
+
+Two evaluations read the ground-truth files in ``pop_can/evals/data``:
+
+* ``evaluate_search`` runs each row's request through the text, vector and
+  hybrid search, once for every query of the production query plan, and reports
+  Hit Rate@K and MRR@K for finding the row's song.
+* ``evaluate_decider`` asks the decider about a song for each of its requests
+  and compares the scores and the ``match`` with the labels.
+
+Both need the services that ``scripts.check_services`` checks, and the decider
+run also needs the decider named by ``DECIDER_URL``. Each run writes its scores
+to ``<command>_<YYYYmmdd_HHMMSS>.json`` in ``evaluation_results_dir``
+(``config.toml``), so results files sort by when the run started. A decider call
+can take about 40 seconds, so keep ``--sample-size`` small to try it::
+
+    uv run python -m pop_can.evals.evaluator search \\
+        --ground-truth pop_can/evals/data/ground_truth.jsonl --k 5 10 20 30
+    uv run python -m pop_can.evals.evaluator decider \\
+        --ground-truth pop_can/evals/data/evaluator_ground_truth.jsonl \\
+        --sample-size 10 --seed 42
+"""
+
+import argparse
 import random
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import datetime
+from pathlib import Path
+from typing import Protocol, Self
 
-from src.search.text_search import TextSearch
-from src.search.vector_search import VectorSearch
-from src.search.hybrid_search import HybridSearch
-from src.etl.data_loader import DataLoader
-from src.agent.prompts import Prompt
-from src.agent.conversation import Conversation
-from src.agent.llm_service import LLMService
+from pydantic import BaseModel, model_validator
+from tqdm import tqdm
+
+from pop_can.catalog.song_repository import Song
+from pop_can.config import Settings
+from pop_can.playlist.evaluator import EvaluatorError, SongEvaluator
+from pop_can.playlist.models import (
+    EvaluationScores,
+    LyricPassage,
+    PassageSource,
+    PlaylistRequest,
+    RetrievalQuery,
+    SongCandidate,
+    SongSummary,
+    StrictModel,
+)
+from pop_can.playlist.retrieval import CandidateRetriever, build_query_plan
+
+type SearchFunction = Callable[[str, int], Sequence[SongCandidate]]
 
 
-# Fixed seed so two runs judge the same questions; otherwise a change in the
-# OK rate could just be a different slice of the ground truth.
-JUDGE_SAMPLE_SEED = 42
+class RetrievalCase(StrictModel):
+    """A request written from one song, which search should find.
+
+    Attributes:
+        song_id: The song the request was written from: the one right answer.
+        title: The song's title.
+        artist: The song's singers.
+        theme: What the songs should be about.
+        mood: The moods the listener wants.
+        scenario: The listening situation.
+    """
+
+    song_id: int
+    title: str
+    artist: str
+    theme: str
+    mood: list[str]
+    scenario: str
 
 
-class LLMJudgement(BaseModel):
-    reasoning: str
-    recommended_songs: list[str]
-    relevance: Literal["RELEVANT", "PARTIAL", "IRRELEVANT"]
+class RequestFields(StrictModel):
+    """The parts of a playlist request that the evaluator judges.
+
+    Attributes:
+        theme: What the songs should be about.
+        mood: The moods the listener wants.
+        scenario: The listening situation.
+    """
+
+    theme: str
+    mood: list[str]
+    scenario: str
 
 
-class Evalutator():
-    ground_truth: DataLoader
-    text_search: TextSearch
-    vector_search: VectorSearch
-    hybrid_search: HybridSearch
-    conversation: Conversation
-    llm_judge: LLMService
+class RequestLabels(StrictModel):
+    """What the decider should conclude about one song and one request.
 
-    def __init__(self, ground_truth: DataLoader, text_search: TextSearch,
-                 vector_search: VectorSearch, hybrid_search: HybridSearch,
-                 agent: Conversation):
-        data = ground_truth.load_data()
-        self.ground_truth = [dict(zip(data.columns, row)) for row in data.fetchall()]
-        self.text_search = text_search
-        self.vector_search = vector_search
-        self.hybrid_search = hybrid_search
-        self.conversation = agent
-        self.llm_judge = LLMService()
+    Attributes:
+        include: Whether the song belongs on a playlist for the request.
+        theme: Whether the song fits the theme.
+        mood: Whether the song fits the mood; ``None`` if not labeled.
+        scenario: Whether the song fits the scenario; ``None`` if not labeled.
+    """
 
-    def evaluate_search(self):
-        text_results = self._conduct_search(self.text_search.text_search)
-        vector_results = self._conduct_search(self.vector_search.vector_search)
-        hybrid_results = self._conduct_search(self.hybrid_search.hybrid_search)
-        print(f"Hit rate (text search): {self._calculate_hit_rate(text_results)}")
-        print(f"Hit rate (vector search): {self._calculate_hit_rate(vector_results)}")
-        print(f"Hit rate (hybrid search): {self._calculate_hit_rate(hybrid_results)}")
+    include: bool
+    theme: bool
+    mood: bool | None
+    scenario: bool | None
 
-        print(f"mrr (text search): {self._calculate_mrr(text_results)}")
-        print(f"mrr (vector search): {self._calculate_mrr(vector_results)}")
-        print(f"mrr (hybrid search): {self._calculate_mrr(hybrid_results)}")
 
-    def _conduct_search(self, search_method: Callable) -> List:
-        results = []
+class DeciderCase(StrictModel):
+    """One song, the requests it is judged against and the expected verdicts.
 
-        for i in tqdm(range(len(self.ground_truth)),
-                              desc=f"Conducting searches ({search_method.__name__})"
-                              ):
-                    query = self.ground_truth[i]["question"]
-                    standard_answer = self.ground_truth[i]["song_id"]
-                    results.append([int(ans['id'] == standard_answer) for ans in search_method(query, 5)])
+    Attributes:
+        song_id: The song to evaluate.
+        title: The song's title.
+        requests: The requests by kind, such as ``positive`` or
+            ``hard_negative``.
+        labels: The expected verdict for each request, under the same kinds.
+    """
 
-        return results
+    song_id: int
+    title: str
+    requests: dict[str, RequestFields]
+    labels: dict[str, RequestLabels]
 
-    def _calculate_hit_rate(self, results: List) -> float:
-            
-        count = sum(1 for ans in results if 1 in ans)
-        hit_rate = count / len(results)
+    @model_validator(mode="after")
+    def check_labels_match_requests(self) -> Self:
+        """Reject a case in which a request has no label or a label no request.
 
-        return hit_rate
+        Returns:
+            The validated case.
 
-    def _calculate_mrr(self, results: List) -> float:
-
-        total_score = 0.0
-
-        for line in results:
-            for rank in range(len(line)):
-                if line[rank] == 1:
-                    total_score = total_score + 1 / (rank + 1)
-                    break
-
-        return total_score / len(results)
-
-    def evaluate_llm(self, sample_size: int) -> None:
-        """Judge the agent's answers on a random slice of the ground truth.
-
-        Each question is judged independently; a question whose agent call or
-        judge call fails is counted and skipped rather than aborting the run.
+        Raises:
+            ValueError: If the kinds of requests and labels differ.
         """
-        questions = random.Random(JUDGE_SAMPLE_SEED).sample(
-            self.ground_truth, k=min(sample_size, len(self.ground_truth))
+        if self.requests.keys() != self.labels.keys():
+            raise ValueError("Every request needs a label and every label a request")
+        return self
+
+
+class SearchScore(StrictModel):
+    """How well one search found the right song with one kind of query.
+
+    Attributes:
+        method: The search: ``text``, ``vector`` or ``hybrid``.
+        query: The kind of query, such as ``theme`` or ``theme_mood``.
+        k: How many results were looked at.
+        hit_rate: The share of cases whose song is among the first ``k``.
+        mrr: The mean of ``1 / rank`` of the song, counting 0 when it is not
+            among the first ``k``.
+    """
+
+    method: str
+    query: str
+    k: int
+    hit_rate: float
+    mrr: float
+
+    def describe(self) -> str:
+        """Describe the score on one line.
+
+        Returns:
+            The line.
+        """
+        return (
+            f"{self.query:<15} K={self.k:<3} {self.method:<7} "
+            f"hit rate {self.hit_rate:.3f}  MRR {self.mrr:.3f}"
         )
 
-        relevance_counts = Counter()
-        ungrounded = 0
-        ok = 0
-        judged = 0
-        failures = 0
 
-        for row in tqdm(questions, desc="Judging agent answers"):
-            try:
-                grounded, relevance = self._judge_response(row["question"])
-            except Exception as error:
-                failures += 1
-                print(
-                    f"Judging failed for {row['question'][:60]!r}: "
-                    f"{type(error).__name__}: {error}"
-                )
-                continue
+class DeciderOutcome(StrictModel):
+    """What the decider said about one song for one request.
 
-            judged += 1
-            relevance_counts[relevance] += 1
-            ungrounded += int(not grounded)
-            ok += int(grounded and relevance == "RELEVANT")
+    Attributes:
+        kind: The kind of request, such as ``positive``.
+        labels: What the decider should have concluded.
+        scores: The scores the decider gave.
+        match: Whether the scores make the song a match.
+    """
 
-        if not judged:
-            print("No answers were judged successfully.")
-            return
+    kind: str
+    labels: RequestLabels
+    scores: EvaluationScores
+    match: bool
 
-        print(f"\nJudged {judged}/{len(questions)} answers ({failures} failures)")
-        print(f"  Ungrounded: {ungrounded} ({ungrounded / judged:.1%})")
-        for level in ("RELEVANT", "PARTIAL", "IRRELEVANT"):
-            print(f"  {level}: {relevance_counts[level]}")
-        print(f"OK (grounded and RELEVANT): {ok} ({ok / judged:.1%})")
 
-    def _judge_response(self, question: str) -> tuple[bool, str]:
-        """Return (grounded, relevance) so the two failures can be counted apart.
+class DeciderSummary(StrictModel):
+    """How the decider's verdicts compare with the labels.
 
-        Groundedness is decided here in code rather than by the judge: whether a
-        recommended title is in search_results is an exact check, not a matter
-        of opinion.
+    Attributes:
+        judged: How many song and request pairs the decider evaluated.
+        failures: How many pairs could not be evaluated.
+        match_rate: The share of pairs that matched, for each kind of request.
+        precision: The share of matches that should have been included.
+        recall: The share of pairs to include that matched.
+        f1: The harmonic mean of precision and recall.
+        dimension_limit: The lowest score that counts as fitting a dimension.
+        dimension_accuracy: For each dimension, the share of labeled pairs
+            where scoring at least ``dimension_limit`` agrees with the label.
+    """
+
+    judged: int
+    failures: int
+    match_rate: dict[str, float]
+    precision: float | None
+    recall: float | None
+    f1: float | None
+    dimension_limit: float
+    dimension_accuracy: dict[str, float]
+
+    def describe(self) -> str:
+        """Describe the summary in a few lines.
+
+        Returns:
+            The lines.
         """
-        instruction = Prompt.get_judge_instruction()
-        search_results = [
-            {"title": doc["title"], "artist": doc["artist"]}
-            for doc in self.hybrid_search.hybrid_search(question, 5)
-        ]
-        # Each judged question must start from an empty history, or question N
-        # sees the previous N-1 answers and can reply from that context instead
-        # of searching — which the judge would then score as ungrounded.
-        self.conversation.reset()
-        agent_answer = self.conversation.ask(question)
-        user_prompt = json.dumps({
-                "question": question,
-                "search_results": search_results,
-                "answer": agent_answer,
-            }, ensure_ascii=False)
-        judgement = self.llm_judge.chat(
-            messages=[self.llm_judge.user_message(user_prompt)],
-            system=instruction,
-            text_format=LLMJudgement,
-        ).parsed
-        titles = {song["title"].lower() for song in search_results}
-        grounded = all(s.lower() in titles for s in judgement.recommended_songs)
-        return grounded, judgement.relevance
+        rates = ", ".join(
+            f"{kind} {rate:.3f}" for kind, rate in self.match_rate.items()
+        )
+        accuracy = ", ".join(
+            f"{name} {value:.3f}" for name, value in self.dimension_accuracy.items()
+        )
+        return "\n".join(
+            [
+                f"Judged {self.judged}/{self.judged + self.failures} pairs "
+                f"({self.failures} failures)",
+                f"Match rate by request: {rates}",
+                f"Match against include: precision {format_score(self.precision)}, "
+                f"recall {format_score(self.recall)}, F1 {format_score(self.f1)}",
+                f"Accuracy per dimension at {self.dimension_limit}: {accuracy}",
+            ]
+        )
+
+
+class EvaluationRun(StrictModel):
+    """One run of an evaluation, as written to its results file.
+
+    Attributes:
+        command: The evaluation that ran: ``search`` or ``decider``.
+        ran_at: When the run started, with its UTC offset.
+        ground_truth: The ground-truth file the run read.
+        parameters: The other arguments of the run, such as ``k`` or ``seed``.
+        results: The scores of the run.
+    """
+
+    command: str
+    ran_at: datetime
+    ground_truth: Path
+    parameters: dict[str, int | list[int]]
+    results: list[SearchScore] | DeciderSummary
+
+    def save(self, directory: Path) -> Path:
+        """Write the run to a JSON file named after the evaluation and its start.
+
+        The time in the name runs from the year to the second, so file names
+        sort in the order the runs started.
+
+        Args:
+            directory: The folder for results files; created if missing.
+
+        Returns:
+            The file that was written.
+        """
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"{self.command}_{self.ran_at:%Y%m%d_%H%M%S}.json"
+        path.write_text(self.model_dump_json(indent=2), encoding="utf-8")
+        return path
+
+
+class SongSource(Protocol):
+    """Where the evaluator reads songs from."""
+
+    def get_song(self, song_id: int) -> Song:
+        """Fetch one song.
+
+        Args:
+            song_id: The song's id in the curated catalog.
+
+        Returns:
+            The song.
+        """
+
+
+def load_cases[T: BaseModel](path: Path, model: type[T]) -> list[T]:
+    """Read a JSON Lines ground-truth file.
+
+    Args:
+        path: The file, with one case per line.
+        model: The model each line must fit.
+
+    Returns:
+        The cases, in file order.
+    """
+    with path.open(encoding="utf-8") as lines:
+        return [model.model_validate_json(line) for line in lines if line.strip()]
+
+
+def candidate_from_song(song: Song) -> SongCandidate:
+    """Build the candidate the decider is shown for a song.
+
+    The full lyric is the one passage, as for a song that only the semantic
+    search found.
+
+    Args:
+        song: The song, with its lyric.
+
+    Returns:
+        The candidate; it has no passage if the song has no lyric.
+    """
+    passages = (
+        [LyricPassage(passage_id="p1", source=PassageSource.LYRIC, text=song.lyric)]
+        if song.lyric and song.lyric.strip()
+        else []
+    )
+    return SongCandidate(
+        song=SongSummary(song_id=song.song_id, title=song.title, singers=song.singers),
+        passages=passages,
+    )
+
+
+def ratio(numerator: int, denominator: int) -> float | None:
+    """Divide two counts.
+
+    Args:
+        numerator: The count above the line.
+        denominator: The count below the line.
+
+    Returns:
+        The quotient, or ``None`` if the denominator is 0.
+    """
+    return numerator / denominator if denominator else None
+
+
+def format_score(value: float | None) -> str:
+    """Write a score for people.
+
+    Args:
+        value: The score, or ``None`` if it could not be computed.
+
+    Returns:
+        The score to three decimals, or ``n/a``.
+    """
+    return "n/a" if value is None else f"{value:.3f}"
+
+
+def dimension_accuracy(
+    pairs: Iterable[tuple[float | None, bool | None]], limit: float
+) -> float | None:
+    """Say how often scoring at least the limit agrees with the label.
+
+    Args:
+        pairs: A score and a label for each pair; a pair missing either is
+            left out.
+        limit: The lowest score that counts as fitting.
+
+    Returns:
+        The share of pairs that agree, or ``None`` if no pair has both.
+    """
+    judged = [
+        (score >= limit, label)
+        for score, label in pairs
+        if score is not None and label is not None
+    ]
+    return ratio(sum(fits == label for fits, label in judged), len(judged))
+
+
+def summarize_decider(
+    outcomes: Sequence[DeciderOutcome], failures: int, dimension_limit: float
+) -> DeciderSummary:
+    """Compare the decider's verdicts with the labels.
+
+    Args:
+        outcomes: What the decider said about each pair it evaluated.
+        failures: How many pairs could not be evaluated.
+        dimension_limit: The lowest score that counts as fitting a dimension.
+
+    Returns:
+        The summary.
+    """
+    true_positives = sum(o.match and o.labels.include for o in outcomes)
+    false_positives = sum(o.match and not o.labels.include for o in outcomes)
+    false_negatives = sum(not o.match and o.labels.include for o in outcomes)
+    precision = ratio(true_positives, true_positives + false_positives)
+    recall = ratio(true_positives, true_positives + false_negatives)
+    if precision is None or recall is None:
+        f1 = None
+    else:
+        f1 = (
+            2 * precision * recall / (precision + recall) if precision + recall else 0.0
+        )
+
+    matches_by_kind: dict[str, list[bool]] = {}
+    for outcome in outcomes:
+        matches_by_kind.setdefault(outcome.kind, []).append(outcome.match)
+
+    pairs_by_dimension: dict[str, list[tuple[float | None, bool | None]]] = {
+        "theme": [(o.scores.theme, o.labels.theme) for o in outcomes],
+        "mood": [(o.scores.mood, o.labels.mood) for o in outcomes],
+        "scenario": [(o.scores.scenario, o.labels.scenario) for o in outcomes],
+    }
+    return DeciderSummary(
+        judged=len(outcomes),
+        failures=failures,
+        match_rate={
+            kind: sum(matches) / len(matches)
+            for kind, matches in matches_by_kind.items()
+        },
+        precision=precision,
+        recall=recall,
+        f1=f1,
+        dimension_limit=dimension_limit,
+        dimension_accuracy={
+            name: accuracy
+            for name, pairs in pairs_by_dimension.items()
+            if (accuracy := dimension_accuracy(pairs, dimension_limit)) is not None
+        },
+    )
+
+
+class Evalutator:
+    """Scores search and the decider against ground-truth cases."""
+
+    settings: Settings
+    search_methods: Mapping[str, SearchFunction]
+    songs: SongSource
+    song_evaluator: SongEvaluator
+
+    def __init__(
+        self,
+        settings: Settings,
+        search_methods: Mapping[str, SearchFunction],
+        songs: SongSource,
+        song_evaluator: SongEvaluator,
+    ) -> None:
+        """Store what the evaluations need.
+
+        Args:
+            settings: Settings that hold the query plan and request limits.
+            search_methods: The searches to compare, by name. Each takes a query
+                and how many results to return, best first.
+            songs: Where to read the songs the decider is asked about.
+            song_evaluator: The song evaluator to measure.
+        """
+        self.settings = settings
+        self.search_methods = search_methods
+        self.songs = songs
+        self.song_evaluator = song_evaluator
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> Self:
+        """Build an evaluator on the services that ``settings`` names.
+
+        Loads the embedding model, so build one evaluator and reuse it.
+
+        Args:
+            settings: The application settings.
+
+        Returns:
+            An evaluator comparing the text, vector and hybrid search.
+        """
+        retriever = CandidateRetriever.from_settings(settings)
+        hybrid = retriever.searcher
+        search_methods: dict[str, SearchFunction] = {
+            "text": lambda query, depth: hybrid.text_searcher.search(
+                query, depth, settings.passage_max_count, settings.passage_max_length
+            ),
+            "vector": hybrid.vector_searcher.search,
+            "hybrid": lambda query, depth: hybrid.search(
+                query,
+                num_results=depth,
+                pool_size=settings.candidate_pool_max,
+                max_passages=settings.passage_max_count,
+                max_passage_length=settings.passage_max_length,
+            ),
+        }
+        return cls(
+            settings,
+            search_methods,
+            retriever.songs,
+            SongEvaluator.from_settings(settings),
+        )
+
+    def evaluate_search(
+        self, cases: Sequence[RetrievalCase], k_values: Sequence[int]
+    ) -> list[SearchScore]:
+        """Score every search on every kind of query at every K.
+
+        Each search runs once per query, at the largest K, and the smaller K
+        values are cut from the same ranking.
+
+        Args:
+            cases: The requests and the song each should find.
+            k_values: How many results to look at; each at least 1.
+
+        Returns:
+            The scores, which are also printed.
+
+        Raises:
+            ValueError: If there are no cases, or a K is below 1.
+        """
+        if not cases:
+            raise ValueError("The ground truth has no cases.")
+        if not k_values or min(k_values) < 1:
+            raise ValueError("Every K must be at least 1.")
+        scores: list[SearchScore] = []
+        for method, search in self.search_methods.items():
+            results = self._conduct_search(method, search, cases, max(k_values))
+            for query, lines in results.items():
+                for k in k_values:
+                    cut = [line[:k] for line in lines]
+                    scores.append(
+                        SearchScore(
+                            method=method,
+                            query=query,
+                            k=k,
+                            hit_rate=self._calculate_hit_rate(cut),
+                            mrr=self._calculate_mrr(cut),
+                        )
+                    )
+        for score in sorted(scores, key=lambda s: (s.query, s.k, s.method)):
+            print(score.describe())
+        return scores
+
+    def evaluate_decider(
+        self, cases: Sequence[DeciderCase], sample_size: int, seed: int
+    ) -> DeciderSummary:
+        """Ask the decider about a sample of songs and compare it with the labels.
+
+        Each sampled song is evaluated once for each of its requests. A pair
+        whose evaluation fails is counted and skipped, not allowed to stop the
+        run.
+
+        Args:
+            cases: The songs, their requests and the expected verdicts.
+            sample_size: How many songs to sample; all of them if there are
+                fewer.
+            seed: Seeds the sample, so two runs evaluate the same songs.
+
+        Returns:
+            The summary, which is also printed.
+        """
+        sampled = random.Random(seed).sample(
+            list(cases), k=min(sample_size, len(cases))
+        )
+        outcomes: list[DeciderOutcome] = []
+        failures = 0
+        for case in tqdm(sampled, desc="Evaluating songs"):
+            candidate = candidate_from_song(self.songs.get_song(case.song_id))
+            for kind, fields in case.requests.items():
+                request = self._request(fields.theme, fields.mood, fields.scenario)
+                try:
+                    evaluated = self.song_evaluator.evaluate(
+                        request, candidate
+                    ).evaluated
+                except EvaluatorError as error:
+                    failures += 1
+                    print(
+                        f"Evaluation failed for song {case.song_id} ({kind}): {error}"
+                    )
+                    continue
+                outcomes.append(
+                    DeciderOutcome(
+                        kind=kind,
+                        labels=case.labels[kind],
+                        scores=evaluated.scores,
+                        match=evaluated.match,
+                    )
+                )
+        summary = summarize_decider(
+            outcomes, failures, self.settings.match_min_dimension
+        )
+        print(summary.describe())
+        return summary
+
+    def _request(self, theme: str, mood: list[str], scenario: str) -> PlaylistRequest:
+        """Build a valid playlist request from the parts that are judged.
+
+        Args:
+            theme: What the songs should be about.
+            mood: The moods the listener wants.
+            scenario: The listening situation.
+
+        Returns:
+            The request, asking for the fewest songs allowed.
+        """
+        return PlaylistRequest.model_validate(
+            {
+                "theme": theme,
+                "mood": mood,
+                "scenario": scenario,
+                "song_count": self.settings.request_song_count_min,
+            },
+            context=self.settings,
+        )
+
+    def _query_plan(self, case: RetrievalCase) -> list[RetrievalQuery]:
+        """Plan the searches for a case the way retrieval plans them.
+
+        Args:
+            case: The case to search for.
+
+        Returns:
+            The queries, theme first.
+        """
+        request = self._request(case.theme, case.mood, case.scenario)
+        return build_query_plan(request, self.settings.query_plan_max_count)
+
+    def _conduct_search(
+        self,
+        name: str,
+        search_method: SearchFunction,
+        cases: Sequence[RetrievalCase],
+        depth: int,
+    ) -> dict[str, list[list[int]]]:
+        """Run one search for every query of every case.
+
+        Args:
+            name: The search's name, shown with the progress.
+            search_method: The search to run.
+            cases: The requests and the song each should find.
+            depth: How many results to fetch for each query.
+
+        Returns:
+            For each kind of query, one list per case holding 1 where the
+            result is the case's song and 0 elsewhere, best result first.
+        """
+        results: dict[str, list[list[int]]] = {}
+        for case in tqdm(cases, desc=f"Conducting searches ({name})"):
+            for query in self._query_plan(case):
+                found = search_method(query.text, depth)
+                results.setdefault(query.kind.value, []).append(
+                    [int(result.song.song_id == case.song_id) for result in found]
+                )
+        return results
+
+    @staticmethod
+    def _calculate_hit_rate(results: Sequence[Sequence[int]]) -> float:
+        """Calculate the share of cases whose song is among the results.
+
+        Args:
+            results: For each case, 1 where a result is its song, else 0.
+
+        Returns:
+            The hit rate.
+        """
+        return sum(1 in line for line in results) / len(results)
+
+    @staticmethod
+    def _calculate_mrr(results: Sequence[Sequence[int]]) -> float:
+        """Calculate the mean reciprocal rank of the song.
+
+        Args:
+            results: For each case, 1 where a result is its song, else 0.
+
+        Returns:
+            The mean of ``1 / rank`` of the song, counting 0 when it is not
+            among the results.
+        """
+        reciprocal_ranks = (
+            next((1 / rank for rank, hit in enumerate(line, start=1) if hit), 0.0)
+            for line in results
+        )
+        return sum(reciprocal_ranks) / len(results)
+
+
+def run_search(
+    settings: Settings, ground_truth: Path, k_values: Sequence[int]
+) -> tuple[list[SearchScore], Path]:
+    """Evaluate the searches and write the run to a results file.
+
+    Args:
+        settings: The application settings; they name the results folder.
+        ground_truth: The JSON Lines file of ``RetrievalCase`` rows.
+        k_values: How many results to look at; each at least 1.
+
+    Returns:
+        The scores and the results file.
+    """
+    cases = load_cases(ground_truth, RetrievalCase)
+    ran_at = datetime.now().astimezone()
+    scores = Evalutator.from_settings(settings).evaluate_search(cases, k_values)
+    run = EvaluationRun(
+        command="search",
+        ran_at=ran_at,
+        ground_truth=ground_truth,
+        parameters={"k": list(k_values)},
+        results=scores,
+    )
+    path = run.save(settings.evaluation_results_dir)
+    print(f"Saved {path}")
+    return scores, path
+
+
+def run_decider(
+    settings: Settings, ground_truth: Path, sample_size: int, seed: int
+) -> tuple[DeciderSummary, Path]:
+    """Evaluate the decider and write the run to a results file.
+
+    Args:
+        settings: The application settings; they name the results folder.
+        ground_truth: The JSON Lines file of ``DeciderCase`` rows.
+        sample_size: How many songs to sample.
+        seed: Seeds the sample, so two runs evaluate the same songs.
+
+    Returns:
+        The summary and the results file.
+    """
+    cases = load_cases(ground_truth, DeciderCase)
+    ran_at = datetime.now().astimezone()
+    summary = Evalutator.from_settings(settings).evaluate_decider(
+        cases, sample_size, seed
+    )
+    run = EvaluationRun(
+        command="decider",
+        ran_at=ran_at,
+        ground_truth=ground_truth,
+        parameters={"sample_size": sample_size, "seed": seed},
+        results=summary,
+    )
+    path = run.save(settings.evaluation_results_dir)
+    print(f"Saved {path}")
+    return summary, path
+
+
+def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
+    """Parse the command line.
+
+    Args:
+        argv: Arguments without the program name; ``None`` reads ``sys.argv``.
+
+    Returns:
+        The parsed arguments, with the chosen evaluation in ``command``.
+    """
+    parser = argparse.ArgumentParser(
+        description="Measure search or the song evaluator against ground truth."
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    search = commands.add_parser("search", help="Hit Rate@K and MRR@K of the searches")
+    search.add_argument("--ground-truth", type=Path, required=True)
+    search.add_argument("--k", type=int, nargs="+", required=True)
+
+    decider = commands.add_parser("decider", help="the decider against the labels")
+    decider.add_argument("--ground-truth", type=Path, required=True)
+    decider.add_argument("--sample-size", type=int, required=True)
+    decider.add_argument("--seed", type=int, required=True)
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """Run the chosen evaluation, print its scores and write its results file.
+
+    Args:
+        argv: Arguments without the program name; ``None`` reads ``sys.argv``.
+    """
+    args = parse_args(argv)
+    settings = Settings()
+    if args.command == "search":
+        run_search(settings, args.ground_truth, args.k)
+    else:
+        run_decider(settings, args.ground_truth, args.sample_size, args.seed)
 
 
 if __name__ == "__main__":
-    from src.evals.ground_truth_builder import DEFAULT_GROUND_TRUTH_PARQUET
-    from src.search.embedder import Embedder
-    from src.agent.tool_registry import ToolRegistry
-    from src.agent.rag_agent import RAGAgent
-
-    loader = DataLoader()
-    data = loader.load_data()
-
-    # The ground truth is a different curated table, so point a loader at that
-    # file rather than the song corpus. Evalutator only calls load_data().
-    ground_truth = DataLoader(curated_filename=DEFAULT_GROUND_TRUTH_PARQUET.name)
-
-    text_search = TextSearch()
-    embedder = Embedder()
-    vector_search = VectorSearch(embedder)
-    vector_search.build_index(data)
-    
-    hybrid_search = HybridSearch(text_search, vector_search)
-
-    tools = ToolRegistry()
-    tools.register("search", hybrid_search.hybrid_search)
-    agent = RAGAgent(tools, LLMService(), Prompt.get_agent_instruction())
-    conversation = Conversation(agent)
-
-
-    evaluator = Evalutator(ground_truth, text_search, vector_search, hybrid_search, conversation)
-    # evaluator.evaluate_search()
-
-    evaluator.evaluate_llm(sample_size=10)
+    main()
