@@ -38,6 +38,7 @@ def tight_settings() -> Settings:
         request_variability_min=0.2,
         request_variability_max=0.8,
         request_variability_default=0.4,
+        form_variability_levels=[0.2, 0.5, 0.8],
         request_text_max_length=10,
         request_list_max_items=3,
     )

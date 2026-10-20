@@ -13,7 +13,43 @@ elasticsearch_index = "lyrics"
 # so lower both to try a small pool.
 candidate_pool_min = 30
 candidate_pool_max = 100
+
+# When the validator rejects the first playlist (too few songs matched), the
+# workflow tries again at most revision_limit times (0 or 1) with a lower
+# standard: a song counts as a match when every dimension scores at least
+# revision_match_min_dimension instead of match_min_dimension, and
+# revision_candidates_per_song candidates per requested song are evaluated
+# instead of evaluator_candidates_per_song. The lowered limit may not exceed the
+# normal one and the wider factor may not be below the normal one. The
+# qualification limit (match_min_qualification) is never lowered. Starting
+# values, not calibrated: recheck them with the first human-reviewed baseline.
 revision_limit = 1
+revision_match_min_dimension = 0.3
+revision_candidates_per_song = 3.0
+
+# Longest to wait for the decider to answer one song. A local decider can take
+# well over a minute on a machine short of memory; measure on the real setup.
+evaluator_timeout_seconds = 180
+
+# What to do when the decider is rate limited or overloaded (HTTP 429 or 529).
+# It is asked again up to evaluator_max_attempts times in all, waiting
+# evaluator_backoff_seconds before the second attempt and twice as long before
+# each one after. Nothing else is asked again, a timeout included. Starting
+# values, not measured: the local decider never rate limits.
+evaluator_max_attempts = 3
+evaluator_backoff_seconds = 5.0
+
+# How many candidates to evaluate: the number of songs a request asks for times
+# evaluator_candidates_per_song, rounded up, taken from the front of the pool
+# (best first) and never more than the pool holds. It cannot be below 1, because
+# fewer candidates than songs cannot fill the playlist. Starting value, not
+# calibrated: 1.5 assumes about two in three evaluated songs are a match, so
+# change it together with the match limits below.
+evaluator_candidates_per_song = 1.5
+
+# Evaluation of one request stops after this many failures in a row, so a
+# decider that is down or hung does not hold the request for the whole pool.
+evaluator_max_consecutive_failures = 3
 
 # What a playlist request may ask for.
 request_song_count_min = 1
@@ -23,6 +59,11 @@ request_variability_max = 1.0
 request_variability_default = 0.5
 request_text_max_length = 200
 request_list_max_items = 20
+
+# Variability for each position of the form's slider, from "Familiar" (position 1)
+# to "Surprise me" (last position). The slider accepts whole numbers from 1 to the
+# number of levels. Levels must ascend and stay within the request variability range.
+form_variability_levels = [0.1, 0.3, 0.5, 0.7, 0.9]
 
 # What a song's evidence passages may hold.
 passage_max_count = 3
@@ -41,3 +82,49 @@ rrf_k = 60
 # Most search queries built from one playlist request: the theme alone, with the
 # mood, and with the scenario.
 query_plan_max_count = 3
+
+# When an evaluated song counts as a match. The decider rates a song's theme,
+# mood and scenario against levels of agreement; a score is how far up those
+# levels it landed, from 0 for the lowest level to 1 for the highest, so 0.5 is
+# the middle level. It also answers a yes/no question, whether the song is
+# appropriate for the playlist; the qualification is its probability of yes. Code
+# compares the scores with these two limits, so they can be changed without
+# evaluating again. A match has a qualification of at least
+# match_min_qualification, and every dimension the request asked about (theme,
+# mood, scenario) scores at least match_min_dimension. The artist preference is
+# not checked. Starting values: calibrate them against the labeled set, and again
+# if the model or the levels change.
+match_min_qualification = 0.5
+match_min_dimension = 0.4
+
+# How the theme, mood and scenario scores of a matched song are combined into the
+# score that ranks it: a weighted average, so only the ratio between the weights
+# matters and they need not add up to 1. There are two sets of weights, one for a
+# request with the lowest variability and one for the highest ("Familiar" to
+# "Surprise me"); a request in between gets weights in proportion to where its
+# variability lies between request_variability_min and request_variability_max.
+# A mood or scenario the request did not ask about is left out and the other
+# weights share its place. The theme is always scored, so its weights must be
+# above 0. Starting values, not calibrated: the more a request wants to be
+# surprised, the more the mood counts and the less the theme.
+ranking_weight_theme_at_min_variability = 0.6
+ranking_weight_mood_at_min_variability = 0.2
+ranking_weight_scenario_at_min_variability = 0.2
+ranking_weight_theme_at_max_variability = 0.2
+ranking_weight_mood_at_max_variability = 0.6
+ranking_weight_scenario_at_max_variability = 0.2
+
+# How the composer picks the playlist from the ranked songs. One artist may have
+# at most this share of the song count, rounded down and never below 1 song, and
+# the preferred artists are capped like any other. The composer also takes a
+# repeat penalty off a song's ranking score for each song already chosen by its
+# most-represented singer, so a new artist can beat a better-scored repeat. There
+# are two penalties, one for a request with the lowest variability and one for the
+# highest, and a request in between gets a penalty in proportion to where its
+# variability lies between request_variability_min and request_variability_max.
+# Ranking scores run from 0 to 1. Starting values, not calibrated: none for a
+# familiar request, which gets the best-scoring songs, and 0.15 for a surprising
+# one.
+playlist_artist_max_share = 0.3
+playlist_artist_repeat_penalty_at_min_variability = 0.0
+playlist_artist_repeat_penalty_at_max_variability = 0.15

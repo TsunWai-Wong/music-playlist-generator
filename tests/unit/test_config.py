@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from pop_can.config import AppEnvironment, ModelProvider, Settings
+from pop_can.config import AppEnvironment, Settings
 
 ENV_EXAMPLE = Path(__file__).resolve().parents[2] / ".env.example"
 CONFIG_TOML = Path(__file__).resolve().parents[2] / "config.toml"
@@ -25,13 +25,13 @@ CONFIG_TOML = Path(__file__).resolve().parents[2] / "config.toml"
 DATABASE_PASSWORD = "s3cret-pw"
 DATABASE_URL = f"postgresql://user:{DATABASE_PASSWORD}@db.internal:5432/cantopop"
 GEMINI_API_KEY = "sk-test-123"
+DECIDER_API_KEY = "dk-test-456"
 
 PRODUCTION_ENV = {
     "APP_ENV": "production",
     "DATABASE_URL": DATABASE_URL,
     "ELASTICSEARCH_URL": "http://es.internal:9200",
-    "EVALUATOR_PROVIDER": "gemini",
-    "COMPOSER_PROVIDER": "gemini",
+    "DECIDER_URL": "http://decider.internal:8000",
     "GEMINI_API_KEY": GEMINI_API_KEY,
 }
 
@@ -71,14 +71,21 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.database_url is None
     assert settings.elasticsearch_url == "http://localhost:9200"
     assert settings.elasticsearch_index == "lyrics"
-    assert settings.evaluator_provider is ModelProvider.FAKE
     assert settings.evaluator_model is None
-    assert settings.composer_provider is ModelProvider.FAKE
+    assert settings.decider_url == "http://127.0.0.1:8000"
+    assert settings.decider_api_key is None
+    assert settings.evaluator_timeout_seconds == 180
+    assert settings.evaluator_max_attempts == 3
+    assert settings.evaluator_backoff_seconds == 5.0
+    assert settings.evaluator_candidates_per_song == 1.5
+    assert settings.evaluator_max_consecutive_failures == 3
     assert settings.composer_model is None
     assert settings.gemini_api_key is None
     assert settings.candidate_pool_min == 30
     assert settings.candidate_pool_max == 100
     assert settings.revision_limit == 1
+    assert settings.revision_match_min_dimension == 0.3
+    assert settings.revision_candidates_per_song == 3.0
     assert settings.request_song_count_min == 1
     assert settings.request_song_count_max == 50
     assert settings.request_variability_min == 0.0
@@ -86,12 +93,24 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.request_variability_default == 0.5
     assert settings.request_text_max_length == 200
     assert settings.request_list_max_items == 20
+    assert settings.form_variability_levels == [0.1, 0.3, 0.5, 0.7, 0.9]
     assert settings.passage_max_count == 3
     assert settings.passage_max_length == 200
     assert settings.preferred_artist_boost == 5.0
     assert settings.semantic_preferred_artist_boost == 0.05
     assert settings.rrf_k == 60
     assert settings.query_plan_max_count == 3
+    assert settings.match_min_qualification == 0.5
+    assert settings.match_min_dimension == 0.4
+    assert settings.ranking_weight_theme_at_min_variability == 0.6
+    assert settings.ranking_weight_mood_at_min_variability == 0.2
+    assert settings.ranking_weight_scenario_at_min_variability == 0.2
+    assert settings.ranking_weight_theme_at_max_variability == 0.2
+    assert settings.ranking_weight_mood_at_max_variability == 0.6
+    assert settings.ranking_weight_scenario_at_max_variability == 0.2
+    assert settings.playlist_artist_max_share == 0.3
+    assert settings.playlist_artist_repeat_penalty_at_min_variability == 0.0
+    assert settings.playlist_artist_repeat_penalty_at_max_variability == 0.15
     assert settings.phoenix_collector_endpoint == "http://localhost:6006"
 
 
@@ -101,16 +120,37 @@ def test_defaults_load_from_an_empty_environment() -> None:
         ("APP_ENV", "test", "app_env", AppEnvironment.TEST),
         ("ELASTICSEARCH_URL", "http://es:9200", "elasticsearch_url", "http://es:9200"),
         ("ELASTICSEARCH_INDEX", "songs", "elasticsearch_index", "songs"),
-        ("EVALUATOR_PROVIDER", "gemini", "evaluator_provider", ModelProvider.GEMINI),
         ("EVALUATOR_MODEL", "eval-model", "evaluator_model", "eval-model"),
-        ("COMPOSER_PROVIDER", "gemini", "composer_provider", ModelProvider.GEMINI),
+        ("DECIDER_URL", "http://decider:9000", "decider_url", "http://decider:9000"),
+        ("EVALUATOR_TIMEOUT_SECONDS", "30", "evaluator_timeout_seconds", 30.0),
+        ("EVALUATOR_MAX_ATTEMPTS", "1", "evaluator_max_attempts", 1),
+        ("EVALUATOR_BACKOFF_SECONDS", "0", "evaluator_backoff_seconds", 0.0),
+        ("EVALUATOR_CANDIDATES_PER_SONG", "1", "evaluator_candidates_per_song", 1.0),
+        (
+            "EVALUATOR_MAX_CONSECUTIVE_FAILURES",
+            "1",
+            "evaluator_max_consecutive_failures",
+            1,
+        ),
         ("COMPOSER_MODEL", "compose-model", "composer_model", "compose-model"),
         ("CANDIDATE_POOL_MIN", "10", "candidate_pool_min", 10),
         ("CANDIDATE_POOL_MAX", "60", "candidate_pool_max", 60),
         ("REVISION_LIMIT", "0", "revision_limit", 0),
+        (
+            "REVISION_MATCH_MIN_DIMENSION",
+            "0.1",
+            "revision_match_min_dimension",
+            0.1,
+        ),
+        (
+            "REVISION_CANDIDATES_PER_SONG",
+            "5",
+            "revision_candidates_per_song",
+            5.0,
+        ),
         ("REQUEST_SONG_COUNT_MIN", "3", "request_song_count_min", 3),
         ("REQUEST_SONG_COUNT_MAX", "25", "request_song_count_max", 25),
-        ("REQUEST_VARIABILITY_MIN", "0.2", "request_variability_min", 0.2),
+        ("REQUEST_VARIABILITY_MIN", "0.05", "request_variability_min", 0.05),
         ("REQUEST_VARIABILITY_MAX", "0.9", "request_variability_max", 0.9),
         ("REQUEST_VARIABILITY_DEFAULT", "0.3", "request_variability_default", 0.3),
         ("REQUEST_TEXT_MAX_LENGTH", "80", "request_text_max_length", 80),
@@ -126,6 +166,33 @@ def test_defaults_load_from_an_empty_environment() -> None:
         ),
         ("RRF_K", "30", "rrf_k", 30),
         ("QUERY_PLAN_MAX_COUNT", "2", "query_plan_max_count", 2),
+        ("MATCH_MIN_QUALIFICATION", "0.7", "match_min_qualification", 0.7),
+        ("MATCH_MIN_DIMENSION", "0.5", "match_min_dimension", 0.5),
+        (
+            "RANKING_WEIGHT_MOOD_AT_MAX_VARIABILITY",
+            "1",
+            "ranking_weight_mood_at_max_variability",
+            1.0,
+        ),
+        (
+            "RANKING_WEIGHT_SCENARIO_AT_MIN_VARIABILITY",
+            "0",
+            "ranking_weight_scenario_at_min_variability",
+            0.0,
+        ),
+        ("PLAYLIST_ARTIST_MAX_SHARE", "1", "playlist_artist_max_share", 1.0),
+        (
+            "PLAYLIST_ARTIST_REPEAT_PENALTY_AT_MIN_VARIABILITY",
+            "0.05",
+            "playlist_artist_repeat_penalty_at_min_variability",
+            0.05,
+        ),
+        (
+            "PLAYLIST_ARTIST_REPEAT_PENALTY_AT_MAX_VARIABILITY",
+            "0",
+            "playlist_artist_repeat_penalty_at_max_variability",
+            0.0,
+        ),
         (
             "PHOENIX_COLLECTOR_ENDPOINT",
             "http://phoenix:6006",
@@ -153,13 +220,19 @@ def test_secret_environment_values_are_unwrapped_on_request(
     """Secrets load from the environment and are readable via get_secret_value."""
     settings = load_settings(
         monkeypatch,
-        {"DATABASE_URL": DATABASE_URL, "GEMINI_API_KEY": GEMINI_API_KEY},
+        {
+            "DATABASE_URL": DATABASE_URL,
+            "GEMINI_API_KEY": GEMINI_API_KEY,
+            "DECIDER_API_KEY": DECIDER_API_KEY,
+        },
     )
 
     assert settings.database_url is not None
     assert settings.database_url.get_secret_value() == DATABASE_URL
     assert settings.gemini_api_key is not None
     assert settings.gemini_api_key.get_secret_value() == GEMINI_API_KEY
+    assert settings.decider_api_key is not None
+    assert settings.decider_api_key.get_secret_value() == DECIDER_API_KEY
 
 
 def test_blank_values_are_treated_as_unset(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -205,6 +278,28 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
         ({"CANDIDATE_POOL_MAX": "0"}, "candidate_pool_max"),
         ({"REVISION_LIMIT": "2"}, "revision_limit"),
         ({"REVISION_LIMIT": "-1"}, "revision_limit"),
+        ({"REVISION_MATCH_MIN_DIMENSION": "-0.1"}, "revision_match_min_dimension"),
+        ({"REVISION_MATCH_MIN_DIMENSION": "nan"}, "revision_match_min_dimension"),
+        (
+            {"REVISION_MATCH_MIN_DIMENSION": "0.5"},
+            "REVISION_MATCH_MIN_DIMENSION must not be greater than MATCH_MIN_DIMENSION",
+        ),
+        (
+            {"MATCH_MIN_DIMENSION": "0.2"},
+            "REVISION_MATCH_MIN_DIMENSION must not be greater than MATCH_MIN_DIMENSION",
+        ),
+        ({"REVISION_CANDIDATES_PER_SONG": "0.9"}, "revision_candidates_per_song"),
+        ({"REVISION_CANDIDATES_PER_SONG": "nan"}, "revision_candidates_per_song"),
+        (
+            {"REVISION_CANDIDATES_PER_SONG": "1.2"},
+            "REVISION_CANDIDATES_PER_SONG must not be less than "
+            "EVALUATOR_CANDIDATES_PER_SONG",
+        ),
+        (
+            {"EVALUATOR_CANDIDATES_PER_SONG": "4"},
+            "REVISION_CANDIDATES_PER_SONG must not be less than "
+            "EVALUATOR_CANDIDATES_PER_SONG",
+        ),
         (
             {"REQUEST_SONG_COUNT_MIN": "30", "REQUEST_SONG_COUNT_MAX": "10"},
             "REQUEST_SONG_COUNT_MIN must not be greater than REQUEST_SONG_COUNT_MAX",
@@ -236,9 +331,66 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
         ),
         ({"RRF_K": "0"}, "rrf_k"),
         ({"QUERY_PLAN_MAX_COUNT": "0"}, "query_plan_max_count"),
+        ({"MATCH_MIN_QUALIFICATION": "1.1"}, "match_min_qualification"),
+        ({"MATCH_MIN_QUALIFICATION": "-0.1"}, "match_min_qualification"),
+        ({"MATCH_MIN_QUALIFICATION": "nan"}, "match_min_qualification"),
+        ({"MATCH_MIN_DIMENSION": "1.1"}, "match_min_dimension"),
+        ({"MATCH_MIN_DIMENSION": "-0.1"}, "match_min_dimension"),
+        ({"MATCH_MIN_DIMENSION": "nan"}, "match_min_dimension"),
+        (
+            {"RANKING_WEIGHT_THEME_AT_MIN_VARIABILITY": "0"},
+            "ranking_weight_theme_at_min_variability",
+        ),
+        (
+            {"RANKING_WEIGHT_THEME_AT_MAX_VARIABILITY": "0"},
+            "ranking_weight_theme_at_max_variability",
+        ),
+        (
+            {"RANKING_WEIGHT_MOOD_AT_MIN_VARIABILITY": "-0.1"},
+            "ranking_weight_mood_at_min_variability",
+        ),
+        (
+            {"RANKING_WEIGHT_SCENARIO_AT_MAX_VARIABILITY": "-1"},
+            "ranking_weight_scenario_at_max_variability",
+        ),
+        (
+            {"RANKING_WEIGHT_MOOD_AT_MAX_VARIABILITY": "nan"},
+            "ranking_weight_mood_at_max_variability",
+        ),
+        (
+            {"RANKING_WEIGHT_THEME_AT_MIN_VARIABILITY": "inf"},
+            "ranking_weight_theme_at_min_variability",
+        ),
+        ({"PLAYLIST_ARTIST_MAX_SHARE": "0"}, "playlist_artist_max_share"),
+        ({"PLAYLIST_ARTIST_MAX_SHARE": "1.1"}, "playlist_artist_max_share"),
+        ({"PLAYLIST_ARTIST_MAX_SHARE": "nan"}, "playlist_artist_max_share"),
+        (
+            {"PLAYLIST_ARTIST_REPEAT_PENALTY_AT_MIN_VARIABILITY": "-0.1"},
+            "playlist_artist_repeat_penalty_at_min_variability",
+        ),
+        (
+            {"PLAYLIST_ARTIST_REPEAT_PENALTY_AT_MAX_VARIABILITY": "-0.1"},
+            "playlist_artist_repeat_penalty_at_max_variability",
+        ),
+        (
+            {"PLAYLIST_ARTIST_REPEAT_PENALTY_AT_MAX_VARIABILITY": "nan"},
+            "playlist_artist_repeat_penalty_at_max_variability",
+        ),
         ({"ELASTICSEARCH_INDEX": "   "}, "elasticsearch_index"),
         ({"APP_ENV": "staging"}, "app_env"),
-        ({"EVALUATOR_PROVIDER": "unknown"}, "evaluator_provider"),
+        ({"EVALUATOR_TIMEOUT_SECONDS": "0"}, "evaluator_timeout_seconds"),
+        ({"EVALUATOR_TIMEOUT_SECONDS": "nan"}, "evaluator_timeout_seconds"),
+        ({"EVALUATOR_MAX_ATTEMPTS": "0"}, "evaluator_max_attempts"),
+        ({"EVALUATOR_BACKOFF_SECONDS": "-1"}, "evaluator_backoff_seconds"),
+        ({"EVALUATOR_BACKOFF_SECONDS": "nan"}, "evaluator_backoff_seconds"),
+        ({"EVALUATOR_CANDIDATES_PER_SONG": "0.9"}, "evaluator_candidates_per_song"),
+        ({"EVALUATOR_CANDIDATES_PER_SONG": "0"}, "evaluator_candidates_per_song"),
+        ({"EVALUATOR_CANDIDATES_PER_SONG": "nan"}, "evaluator_candidates_per_song"),
+        (
+            {"EVALUATOR_MAX_CONSECUTIVE_FAILURES": "0"},
+            "evaluator_max_consecutive_failures",
+        ),
+        ({"DECIDER_URL": "  "}, "decider_url"),
     ],
 )
 def test_invalid_values_are_rejected(
@@ -276,8 +428,7 @@ def test_production_loads_when_every_required_value_is_set(
         ({"DATABASE_URL": None}, "DATABASE_URL is required"),
         ({"ELASTICSEARCH_URL": None}, "ELASTICSEARCH_URL must be set explicitly"),
         ({"GEMINI_API_KEY": None}, "GEMINI_API_KEY is required"),
-        ({"EVALUATOR_PROVIDER": "fake"}, "EVALUATOR_PROVIDER must not be 'fake'"),
-        ({"COMPOSER_PROVIDER": "fake"}, "COMPOSER_PROVIDER must not be 'fake'"),
+        ({"DECIDER_URL": None}, "DECIDER_URL must be set explicitly"),
     ],
 )
 def test_production_rejects_each_missing_requirement(
@@ -304,8 +455,8 @@ def test_production_error_reports_every_problem_at_once(
     for name in (
         "DATABASE_URL",
         "ELASTICSEARCH_URL",
-        "EVALUATOR_PROVIDER",
-        "COMPOSER_PROVIDER",
+        "DECIDER_URL",
+        "GEMINI_API_KEY",
     ):
         assert name in message
 
@@ -342,7 +493,11 @@ def test_secrets_are_masked_in_every_representation(
     """Printing, logging or serialising settings never reveals a secret."""
     settings = load_settings(
         monkeypatch,
-        {"DATABASE_URL": DATABASE_URL, "GEMINI_API_KEY": GEMINI_API_KEY},
+        {
+            "DATABASE_URL": DATABASE_URL,
+            "GEMINI_API_KEY": GEMINI_API_KEY,
+            "DECIDER_API_KEY": DECIDER_API_KEY,
+        },
     )
 
     for rendered in (
@@ -355,6 +510,7 @@ def test_secrets_are_masked_in_every_representation(
         assert DATABASE_PASSWORD not in rendered
         assert DATABASE_URL not in rendered
         assert GEMINI_API_KEY not in rendered
+        assert DECIDER_API_KEY not in rendered
 
 
 @pytest.mark.parametrize(
@@ -369,7 +525,11 @@ def test_validation_errors_do_not_echo_secrets(
     monkeypatch: pytest.MonkeyPatch, env: dict[str, str]
 ) -> None:
     """A failing configuration reports names and reasons, never secret values."""
-    secrets = {"DATABASE_URL": DATABASE_URL, "GEMINI_API_KEY": GEMINI_API_KEY}
+    secrets = {
+        "DATABASE_URL": DATABASE_URL,
+        "GEMINI_API_KEY": GEMINI_API_KEY,
+        "DECIDER_API_KEY": DECIDER_API_KEY,
+    }
 
     with pytest.raises(ValidationError) as error:
         load_settings(monkeypatch, {**secrets, **env})
@@ -378,6 +538,7 @@ def test_validation_errors_do_not_echo_secrets(
     assert DATABASE_PASSWORD not in message
     assert DATABASE_URL not in message
     assert GEMINI_API_KEY not in message
+    assert DECIDER_API_KEY not in message
 
 
 def parse_env_example() -> dict[str, str]:
@@ -488,6 +649,19 @@ def test_missing_config_toml_names_every_setting_it_supplies(
         ({"request_text_max_length": 0}, "request_text_max_length"),
         ({"revision_limit": 2}, "revision_limit"),
         ({"elasticsearch_index": "  "}, "elasticsearch_index"),
+        ({"form_variability_levels": []}, "form_variability_levels"),
+        (
+            {"form_variability_levels": [0.5, 0.3]},
+            "FORM_VARIABILITY_LEVELS must be ascending",
+        ),
+        (
+            {"form_variability_levels": [0.5, 0.5]},
+            "FORM_VARIABILITY_LEVELS must be ascending",
+        ),
+        (
+            {"form_variability_levels": [0.5, 1.5]},
+            "FORM_VARIABILITY_LEVELS must be ascending and lie between",
+        ),
     ],
 )
 def test_config_toml_values_are_validated(
@@ -513,7 +687,7 @@ def test_env_example_contains_no_secret_values() -> None:
         if "SecretStr" in str(field.annotation)
     }
 
-    assert secret_names == {"DATABASE_URL", "GEMINI_API_KEY"}
+    assert secret_names == {"DATABASE_URL", "GEMINI_API_KEY", "DECIDER_API_KEY"}
     for name in secret_names:
         assert entries[name] == ""
 

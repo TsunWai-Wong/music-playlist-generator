@@ -16,13 +16,17 @@ text where a number belongs, keeps Pydantic's standard message.
 
 The rest of the module holds what the workflow stages pass to each other after
 the request: ``RetrievalQuery`` (query planning), ``SongCandidate``
-(retrieval), ``EvaluatedCandidate``
-(evaluation), ``PlaylistTrack`` and ``FinalPlaylist`` (composition), and
-``ValidationResult`` (checking). They carry no configurable limits, so they
-are built and loaded like any Pydantic model. They also do not enforce the
-playlist rules (count, unique songs, avoided artists): those are checked later
-and reported as ``ValidationIssue``s, which needs a bad playlist to be
-representable.
+(retrieval), ``EvaluatedCandidate`` (evaluation), ``PlaylistTrack``,
+``PlaylistDraft`` and ``FinalPlaylist`` (composition), and ``ValidationResult``
+(checking). They carry
+no configurable limits, so they are built and loaded like any Pydantic model.
+They also do not enforce the playlist rules (count, unique songs, avoided
+artists): those are checked later and reported as ``ValidationIssue``s, which
+needs a bad playlist to be representable.
+
+The one exception is ``EvaluationScores.is_match``, which is handed the
+settings that hold the match limits. What the evaluator is sent and what it
+returns is in ``pop_can.agent.decider`` and ``evaluation.py``.
 """
 
 from enum import StrEnum
@@ -301,6 +305,41 @@ class PlaylistRequest(BaseModel):
         return value
 
 
+FormEntries = str | list[str] | None
+
+
+class PlaylistFormInput(BaseModel):
+    """What the playlist form posts, before it is normalized.
+
+    It carries the fields of ``PlaylistRequest`` in the loose shapes a form
+    produces: lists may be one comma-separated string, and the variability is
+    the slider position. It needs no settings to build, so it can be parsed
+    anywhere; ``normalize_form_input`` turns it into a ``PlaylistRequest``.
+
+    Attributes:
+        theme: What the songs should be about.
+        song_count: Number of songs wanted.
+        mood: Moods, as a comma-separated string or a list.
+        scenario: Listening situation; blank or ``None`` means none.
+        preferred_artists: Artists to favour, as a string or a list.
+        avoid_artists: Artists to leave out, as a string or a list.
+        avoid_terms: Genres, themes or words to avoid, as a string or a list.
+        variability: Slider position, counted from 1; ``None`` means the
+            slider was not moved.
+    """
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    theme: str
+    song_count: int
+    mood: FormEntries = None
+    scenario: str | None = None
+    preferred_artists: FormEntries = None
+    avoid_artists: FormEntries = None
+    avoid_terms: FormEntries = None
+    variability: int | None = None
+
+
 # A score is the fraction of a perfect match, so 0 to 1 is part of its definition.
 Score = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 FiniteFloat = Annotated[float, Field(allow_inf_nan=False)]
@@ -537,51 +576,59 @@ class EvaluationScores(StrictModel):
         theme: Fit to the requested theme.
         mood: Fit to the requested moods.
         scenario: Fit to the requested scenario.
-        artist_preference: Fit to the preferred artists.
-        overall: Overall relevance to the request.
+        artist_preference: Fit to the preferred artists. It is shown with the
+            song but does not decide the match: a preferred artist lifts a
+            song in retrieval, it does not exclude the others.
+        qualification: The probability, from the evaluator's yes/no question,
+            that the song is appropriate for the playlist. A low value
+            disqualifies the song, whatever its other scores.
     """
 
     theme: Score
     mood: Score | None = None
     scenario: Score | None = None
     artist_preference: Score | None = None
-    overall: Score
+    qualification: Score
+
+    def is_match(self, settings: Settings) -> bool:
+        """Say whether these scores make a song a match for the request.
+
+        The qualification must reach ``match_min_qualification`` and the theme,
+        mood and scenario that were scored must each reach
+        ``match_min_dimension``. A dimension that is ``None`` was not asked
+        about and is not checked. The artist preference is not checked.
+
+        Args:
+            settings: Settings that hold the two limits.
+
+        Returns:
+            ``True`` if the song counts as a match.
+        """
+        dimensions = (self.theme, self.mood, self.scenario)
+        return self.qualification >= settings.match_min_qualification and all(
+            score >= settings.match_min_dimension
+            for score in dimensions
+            if score is not None
+        )
 
 
 class EvaluatedCandidate(StrictModel):
     """A candidate together with its evaluation.
 
+    The candidate keeps the passages the evaluator was shown, so what a score
+    was based on can be looked up.
+
     Attributes:
         candidate: The song that was evaluated.
         scores: The evaluation scores.
-        match: Whether the song counts as a match for the request.
-        reason: A short explanation of the scores.
-        evidence_passage_ids: Passages of the candidate that support the
-            reason.
+        match: Whether the song counts as a match for the request. Code sets
+            it from the scores (``EvaluationScores.is_match``); the evaluator
+            does not decide it.
     """
 
     candidate: SongCandidate
     scores: EvaluationScores
     match: bool
-    reason: NonBlankStr
-    evidence_passage_ids: list[str] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def check_evidence_exists(self) -> Self:
-        """Reject evidence that cites a passage the candidate does not have.
-
-        Returns:
-            The validated evaluated candidate.
-
-        Raises:
-            ValueError: If an evidence identifier is not one of the
-                candidate's passage identifiers.
-        """
-        known = {passage.passage_id for passage in self.candidate.passages}
-        unknown = sorted(set(self.evidence_passage_ids) - known)
-        if unknown:
-            raise ValueError(f"Evidence cites unknown passage IDs: {unknown}")
-        return self
 
 
 class PlaylistTrack(StrictModel):
@@ -596,6 +643,24 @@ class PlaylistTrack(StrictModel):
     song: SongSummary
     scores: EvaluationScores
     explanation: NonBlankStr
+
+
+class PlaylistDraft(StrictModel):
+    """A composed playlist that has not been checked yet.
+
+    The composer returns this; the workflow checks it and, with the outcome,
+    makes the ``FinalPlaylist``. The order of ``tracks`` is the order the songs
+    were chosen in.
+
+    Attributes:
+        title: The playlist's title.
+        description: A short description of the playlist.
+        tracks: The chosen songs; at least one.
+    """
+
+    title: NonBlankStr
+    description: NonBlankStr
+    tracks: list[PlaylistTrack] = Field(min_length=1)
 
 
 class ValidationIssue(StrictModel):
@@ -639,9 +704,13 @@ class FinalPlaylist(StrictModel):
         description: A short description of the playlist.
         tracks: The songs in playing order; at least one.
         validation: The outcome of checking the playlist.
+        standards_lowered: Whether the workflow had to lower its match
+            standard to find enough songs, so that some songs fit the request
+            less well than the usual standard allows.
     """
 
     title: NonBlankStr
     description: NonBlankStr
     tracks: list[PlaylistTrack] = Field(min_length=1)
     validation: ValidationResult
+    standards_lowered: bool = False

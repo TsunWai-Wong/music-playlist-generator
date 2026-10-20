@@ -129,10 +129,12 @@ Ready: every required check passed. Warnings: 1.
 - There is no command that builds the Elasticsearch index: `TextSearch.build_index`
   has no caller. The fix for a missing index is therefore a `python -c` one-liner
   that uses the default URL and index name, so it is wrong if `ELASTICSEARCH_URL`
-  or `ELASTICSEARCH_INDEX` are changed. The bootstrap command planned in PL-053
+  or `ELASTICSEARCH_INDEX` are changed. The bootstrap command planned in PL-052
   should replace it.
-- The Phoenix hint names the `arizephoenix/phoenix` image because Compose has no
-  Phoenix service yet (PL-052). It was not run here.
+- The Phoenix hint named the `arizephoenix/phoenix` image because Compose had no
+  Phoenix service. PL-038 added one behind the `tracing` profile, and the hint
+  now names it (`docker compose --profile tracing up -d phoenix`). The output
+  captured above is from before that change.
 - Only presence is checked: the command does not say whether embeddings cover the
   catalog (see `scripts/audit_database.py`, which reported 8 of 3,549 songs in
   PL-006), and it does not check the Python interpreter, so an unusable `.venv`

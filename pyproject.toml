@@ -15,6 +15,7 @@ dependencies = [
     "pydantic-settings>=2.15.0",
     "python-dotenv>=1.2.2",
     "requests>=2.34.2",
+    "strands-decider[mlx]",
     "tokenizers>=0.23.1",
     "tqdm>=4.70.0",
 ]
@@ -35,6 +36,9 @@ select = ["E4", "E7", "E9", "F", "B", "I", "UP"]
 
 [tool.mypy]
 files = ["pop_can", "etl.py", "tests"]
+# tests import fakes from other test modules (tests.unit...), so mypy must name
+# every file from the repository root, not from its own folder.
+explicit_package_bases = true
 plugins = ["pydantic.mypy"]
 warn_unused_ignores = true
 warn_redundant_casts = true
@@ -57,3 +61,6 @@ branch = true
 
 [tool.coverage.report]
 show_missing = true
+
+[tool.uv.sources]
+strands-decider = { git = "https://github.com/strands-labs/strands-decider" }

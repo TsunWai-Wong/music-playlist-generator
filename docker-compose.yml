@@ -41,6 +41,33 @@ services:
       retries: 12
 
 
+  # Optional trace viewer, not started by `docker compose up -d`:
+  #   docker compose --profile tracing up -d phoenix
+  # The UI and the trace endpoint share port 6006, the one PHOENIX_COLLECTOR_ENDPOINT
+  # in .env names; the gRPC port 4317 is not published because setup_tracing
+  # sends HTTP. Phoenix has no login, so it listens on this machine only. The image
+  # has no shell or curl, so the health check runs its own Python.
+  phoenix:
+    image: arizephoenix/phoenix:version-20.21.2
+    container_name: pop-can-phoenix
+    profiles: ["tracing"]
+    restart: unless-stopped
+    environment:
+      PHOENIX_WORKING_DIR: /data
+    ports:
+      - "127.0.0.1:6006:6006"
+    volumes:
+      - phoenix_data:/data
+    healthcheck:
+      test:
+        - CMD
+        - /usr/bin/python3.13
+        - -c
+        - import urllib.request; urllib.request.urlopen("http://localhost:6006/healthz")
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
   # One-shot batch job, not a long-running service: run it with
   #   docker compose run --rm etl [init|fetch|transform|all]
   # The "etl" profile keeps this out of `docker compose up -d`, which starts
@@ -63,3 +90,4 @@ services:
 volumes:
   pgdata:
   es_data:
+  phoenix_data:

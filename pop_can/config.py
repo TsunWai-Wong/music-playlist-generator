@@ -6,6 +6,7 @@ tests and tools can construct their own without touching shared state.
 """
 
 from enum import StrEnum
+from itertools import pairwise
 from typing import Annotated, Self
 
 from pydantic import Field, SecretStr, StringConstraints, model_validator
@@ -25,17 +26,6 @@ class AppEnvironment(StrEnum):
     DEVELOPMENT = "development"
     TEST = "test"
     PRODUCTION = "production"
-
-
-class ModelProvider(StrEnum):
-    """Model providers the evaluator and the composer can be backed by.
-
-    ``FAKE`` is a deterministic offline stand-in for development and tests; it
-    is rejected in production.
-    """
-
-    FAKE = "fake"
-    GEMINI = "gemini"
 
 
 class Settings(BaseSettings):
@@ -69,16 +59,39 @@ class Settings(BaseSettings):
             to its own ``PG*`` environment variables.
         elasticsearch_url: Elasticsearch base URL.
         elasticsearch_index: Name of the lyrics index.
-        evaluator_provider: Provider that scores candidate songs.
-        evaluator_model: Model for the evaluator; ``None`` uses the provider
-            default.
-        composer_provider: Provider that composes the playlist.
-        composer_model: Model for the composer; ``None`` uses the provider
-            default.
-        gemini_api_key: API key for the Gemini provider.
+        evaluator_model: Model name sent to the decider with each request;
+            ``None`` lets the decider use its own.
+        decider_url: Base URL of the Strands decider, normally a local
+            ``strands-decider serve``; requests go to ``/v1/systemone`` under
+            it.
+        decider_api_key: API key sent to the decider; ``None`` sends no
+            authorization (a local server needs none).
+        composer_model: Gemini model that composes the playlist.
+        gemini_api_key: API key for the Gemini API, which composes the
+            playlist.
         candidate_pool_min: Smallest candidate pool worth evaluating.
         candidate_pool_max: Largest candidate pool sent to evaluation.
-        revision_limit: Revision passes allowed after a failed validation.
+        revision_limit: Extra attempts allowed after the validator rejects a
+            playlist. Each one runs with the lowered standard below.
+        revision_match_min_dimension: ``match_min_dimension`` for an extra
+            attempt. At most ``match_min_dimension``, so the standard can only
+            go down. The qualification limit is never lowered.
+        revision_candidates_per_song: ``evaluator_candidates_per_song`` for an
+            extra attempt. At least ``evaluator_candidates_per_song``, so the
+            attempt looks at least as far down the pool.
+        evaluator_timeout_seconds: Longest to wait for the decider to answer
+            one song, in seconds.
+        evaluator_max_attempts: Most times to ask the decider about one song
+            when it is rate limited, counting the first; 1 never asks again.
+        evaluator_backoff_seconds: Wait before asking again after the first
+            rate limit, in seconds; it doubles for each later one.
+        evaluator_candidates_per_song: How many candidates to evaluate for each
+            song a request asks for; the total is rounded up and never more
+            than the pool holds. At least 1, because fewer candidates than
+            songs cannot fill the playlist.
+        evaluator_max_consecutive_failures: Failures in a row after which the
+            evaluation of one request stops, leaving the rest of the pool
+            unevaluated.
         request_song_count_min: Fewest songs a playlist request may ask for.
         request_song_count_max: Most songs a playlist request may ask for.
         request_variability_min: Lowest variability a request may ask for.
@@ -88,6 +101,10 @@ class Settings(BaseSettings):
             characters.
         request_list_max_items: Most entries allowed in each request list
             (moods, preferred artists, avoid artists, avoid terms).
+        form_variability_levels: Variability for each position of the form's
+            slider, counted from 1, so the slider accepts whole numbers from 1
+            to the length of this list. Ascending, within the request
+            variability range.
         passage_max_count: Most evidence passages kept for one song, across
             lyric and description.
         passage_max_length: Longest evidence passage, in characters.
@@ -103,6 +120,35 @@ class Settings(BaseSettings):
         query_plan_max_count: Most search queries built from one playlist
             request. When the request would give more, the later ones are
             dropped and the theme query is always kept.
+        match_min_qualification: Lowest qualification, from 0 to 1 (the
+            probability that the evaluator says the song is appropriate for the
+            playlist), at which an evaluated song counts as a match.
+        match_min_dimension: Lowest score, from 0 to 1, that every dimension the
+            request asked about (theme, mood, scenario) may have for an
+            evaluated song to count as a match.
+        ranking_weight_theme_at_min_variability: Weight of the theme score in
+            a song's ranking score for a request with the lowest variability.
+            Above 0, because the theme is always scored.
+        ranking_weight_mood_at_min_variability: The same for the mood score.
+        ranking_weight_scenario_at_min_variability: The same for the scenario
+            score.
+        ranking_weight_theme_at_max_variability: Weight of the theme score for
+            a request with the highest variability. Above 0.
+        ranking_weight_mood_at_max_variability: The same for the mood score.
+        ranking_weight_scenario_at_max_variability: The same for the scenario
+            score. A request between the two extremes gets weights between
+            the two sets, in proportion to where its variability lies in the
+            request variability range. Weights need not add up to 1.
+        playlist_artist_max_share: Largest share of a playlist that one artist
+            may have, above 0 and at most 1. The most songs one artist may have
+            is this share of the song count rounded down, and at least 1.
+        playlist_artist_repeat_penalty_at_min_variability: Score taken off a song for
+            each song already chosen by its most-represented singer, for a
+            request with the lowest variability.
+        playlist_artist_repeat_penalty_at_max_variability: The same for a request with
+            the highest variability. A request between the two extremes gets a
+            penalty in proportion to where its variability lies in the request
+            variability range.
         phoenix_collector_endpoint: OpenTelemetry collector (Phoenix) URL.
     """
 
@@ -122,15 +168,22 @@ class Settings(BaseSettings):
     elasticsearch_url: NonBlankStr = "http://localhost:9200"
     elasticsearch_index: NonBlankStr
 
-    evaluator_provider: ModelProvider = ModelProvider.FAKE
     evaluator_model: NonBlankStr | None = None
-    composer_provider: ModelProvider = ModelProvider.FAKE
+    decider_url: NonBlankStr = "http://127.0.0.1:8000"
+    decider_api_key: SecretStr | None = None
     composer_model: NonBlankStr | None = None
     gemini_api_key: SecretStr | None = None
 
     candidate_pool_min: int = Field(ge=1)
     candidate_pool_max: int = Field(ge=1)
     revision_limit: int = Field(ge=0, le=1)
+    revision_match_min_dimension: float = Field(ge=0, le=1, allow_inf_nan=False)
+    revision_candidates_per_song: float = Field(ge=1, allow_inf_nan=False)
+    evaluator_timeout_seconds: float = Field(gt=0, allow_inf_nan=False)
+    evaluator_max_attempts: int = Field(ge=1)
+    evaluator_backoff_seconds: float = Field(ge=0, allow_inf_nan=False)
+    evaluator_candidates_per_song: float = Field(ge=1, allow_inf_nan=False)
+    evaluator_max_consecutive_failures: int = Field(ge=1)
 
     request_song_count_min: int = Field(ge=1)
     request_song_count_max: int = Field(ge=1)
@@ -139,6 +192,7 @@ class Settings(BaseSettings):
     request_variability_default: float = Field(allow_inf_nan=False)
     request_text_max_length: int = Field(ge=1)
     request_list_max_items: int = Field(ge=1)
+    form_variability_levels: list[float] = Field(min_length=1)
 
     passage_max_count: int = Field(ge=1)
     passage_max_length: int = Field(ge=1)
@@ -149,6 +203,24 @@ class Settings(BaseSettings):
     rrf_k: int = Field(ge=1)
 
     query_plan_max_count: int = Field(ge=1)
+
+    match_min_qualification: float = Field(ge=0, le=1, allow_inf_nan=False)
+    match_min_dimension: float = Field(ge=0, le=1, allow_inf_nan=False)
+
+    ranking_weight_theme_at_min_variability: float = Field(gt=0, allow_inf_nan=False)
+    ranking_weight_mood_at_min_variability: float = Field(ge=0, allow_inf_nan=False)
+    ranking_weight_scenario_at_min_variability: float = Field(ge=0, allow_inf_nan=False)
+    ranking_weight_theme_at_max_variability: float = Field(gt=0, allow_inf_nan=False)
+    ranking_weight_mood_at_max_variability: float = Field(ge=0, allow_inf_nan=False)
+    ranking_weight_scenario_at_max_variability: float = Field(ge=0, allow_inf_nan=False)
+
+    playlist_artist_max_share: float = Field(gt=0, le=1, allow_inf_nan=False)
+    playlist_artist_repeat_penalty_at_min_variability: float = Field(
+        ge=0, allow_inf_nan=False
+    )
+    playlist_artist_repeat_penalty_at_max_variability: float = Field(
+        ge=0, allow_inf_nan=False
+    )
 
     phoenix_collector_endpoint: NonBlankStr = "http://localhost:6006"
 
@@ -200,13 +272,43 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def check_revision_standard(self) -> Self:
+        """Reject an extra attempt that would be stricter than the first.
+
+        Every problem is collected into a single error that names the
+        environment variables involved. The rules are: the match limit for an
+        extra attempt is at most the first attempt's, and an extra attempt
+        evaluates at least as many candidates per song.
+
+        Returns:
+            The validated settings.
+
+        Raises:
+            ValueError: If any rule is broken.
+        """
+        problems: list[str] = []
+        if self.revision_match_min_dimension > self.match_min_dimension:
+            problems.append(
+                "REVISION_MATCH_MIN_DIMENSION must not be greater than "
+                "MATCH_MIN_DIMENSION"
+            )
+        if self.revision_candidates_per_song < self.evaluator_candidates_per_song:
+            problems.append(
+                "REVISION_CANDIDATES_PER_SONG must not be less than "
+                "EVALUATOR_CANDIDATES_PER_SONG"
+            )
+        if problems:
+            raise ValueError("Invalid revision standard: " + "; ".join(problems))
+        return self
+
+    @model_validator(mode="after")
     def check_request_limits(self) -> Self:
         """Reject playlist request limits that contradict each other.
 
         Every problem is collected into a single error that names the
         environment variables involved. The rules are: each minimum is at most
-        its maximum, and the default variability lies between its minimum and
-        maximum.
+        its maximum, the default variability lies between its minimum and
+        maximum, and the form's variability levels ascend within that range.
 
         Returns:
             The validated settings.
@@ -234,6 +336,17 @@ class Settings(BaseSettings):
                 "REQUEST_VARIABILITY_DEFAULT must be between "
                 "REQUEST_VARIABILITY_MIN and REQUEST_VARIABILITY_MAX"
             )
+        levels = self.form_variability_levels
+        levels_in_range = all(
+            self.request_variability_min <= level <= self.request_variability_max
+            for level in levels
+        )
+        levels_ascending = all(low < high for low, high in pairwise(levels))
+        if not (levels_in_range and levels_ascending):
+            problems.append(
+                "FORM_VARIABILITY_LEVELS must be ascending and lie between "
+                "REQUEST_VARIABILITY_MIN and REQUEST_VARIABILITY_MAX"
+            )
 
         if problems:
             raise ValueError("Invalid request limits: " + "; ".join(problems))
@@ -246,8 +359,8 @@ class Settings(BaseSettings):
         Every problem is collected into a single error that names the
         environment variables involved and never their values. The rules are:
         ``DATABASE_URL`` is set, ``ELASTICSEARCH_URL`` is set explicitly rather
-        than defaulted to localhost, neither provider is ``fake``, and
-        ``GEMINI_API_KEY`` is set whenever a provider is ``gemini``.
+        than defaulted to localhost, ``DECIDER_URL`` is set explicitly, and
+        ``GEMINI_API_KEY`` is set.
 
         Returns:
             The validated settings.
@@ -264,15 +377,10 @@ class Settings(BaseSettings):
         if "elasticsearch_url" not in self.model_fields_set:
             problems.append("ELASTICSEARCH_URL must be set explicitly")
 
-        providers = {
-            "EVALUATOR_PROVIDER": self.evaluator_provider,
-            "COMPOSER_PROVIDER": self.composer_provider,
-        }
-        for name, provider in providers.items():
-            if provider is ModelProvider.FAKE:
-                problems.append(f"{name} must not be 'fake'")
-        if ModelProvider.GEMINI in providers.values() and self.gemini_api_key is None:
-            problems.append("GEMINI_API_KEY is required when a provider is 'gemini'")
+        if "decider_url" not in self.model_fields_set:
+            problems.append("DECIDER_URL must be set explicitly")
+        if self.gemini_api_key is None:
+            problems.append("GEMINI_API_KEY is required")
 
         if problems:
             raise ValueError("Invalid production configuration: " + "; ".join(problems))

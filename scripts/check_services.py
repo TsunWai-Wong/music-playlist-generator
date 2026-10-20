@@ -69,7 +69,7 @@ INDEX_BUILD_FIX = (
 MODEL_FIX = "uv run python -m scripts.download_embedding_model"
 PHOENIX_FIX = (
     "optional, traces are skipped without it: "
-    "docker run -d -p 6006:6006 arizephoenix/phoenix"
+    "docker compose --profile tracing up -d phoenix"
 )
 
 
