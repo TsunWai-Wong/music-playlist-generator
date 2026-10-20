@@ -181,6 +181,7 @@ class SongEvaluator:
             "decider_call", openinference_span_kind="llm"
         ) as span:
             span.set_attribute("decider.song_id", song_id)
+            span.set_input(sent.model_dump_json(), mime_type="application/json")
             try:
                 response = self.decider.ask(sent)
             except DeciderError as error:
@@ -188,6 +189,10 @@ class SongEvaluator:
                     song_id, str(error), retryable=error.retryable
                 ) from error
             span.set_attribute(SpanAttributes.LLM_MODEL_NAME, response.model)
+            span.set_output(
+                response.model_dump_json(include={"answers"}),
+                mime_type="application/json",
+            )
             if response.usage is not None:
                 span.set_attributes(
                     {

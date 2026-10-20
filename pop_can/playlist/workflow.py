@@ -206,8 +206,8 @@ class PlaylistWorkflow:
         standard, keeping the songs already scored.
 
         The run is traced as one ``workflow`` span with a child span for every
-        stage and every check. The spans hold counts, ids and codes, never
-        lyrics.
+        stage and every check. These spans hold counts, ids and codes. Lyric
+        text appears only in the input of a decider call span.
 
         Args:
             request: The validated playlist request.

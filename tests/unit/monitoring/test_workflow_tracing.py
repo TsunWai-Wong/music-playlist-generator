@@ -6,6 +6,7 @@ songs). Their tracers are replaced by one that keeps finished spans in memory,
 so no global tracer provider is touched and nothing needs Phoenix.
 """
 
+import json
 from collections.abc import Iterator, Sequence
 
 import pytest
@@ -38,6 +39,7 @@ from pop_can.playlist.models import (
 )
 from pop_can.playlist.stages import WorkflowFailed
 from tests.unit.playlist.test_workflow import (
+    LEVELS,
     FakeDecider,
     FakeRetriever,
     World,
@@ -244,7 +246,7 @@ def test_a_run_is_one_workflow_span_with_a_span_for_each_stage(
 def test_every_decider_call_is_a_span_under_the_evaluate_stage(
     exporter: InMemorySpanExporter,
 ) -> None:
-    """A call records the model, the tokens and the latency, not the request."""
+    """A call records what was sent, the model, tokens, latency and the answers."""
     world = World()
     world.decider = MeteredDecider()
 
@@ -255,14 +257,23 @@ def test_every_decider_call_is_a_span_under_the_evaluate_stage(
     calls = named(spans, "decider_call")
     assert [attributes(call)["decider.song_id"] for call in calls] == [1, 2, 3, 4, 5]
     assert all(parent_id(call) == evaluate.context.span_id for call in calls)
-    assert attributes(calls[0]) == {
+    first = attributes(calls[0])
+    sent = json.loads(str(first.pop("input.value")))
+    answers = json.loads(str(first.pop("output.value")))["answers"]
+    assert first == {
         "openinference.span.kind": "LLM",
         "decider.song_id": 1,
         "llm.model_name": "fake-decider",
         "llm.token_count.prompt": INPUT_TOKENS,
         "llm.token_count.completion": OUTPUT_TOKENS,
         "decider.latency_ms": LATENCY_MS,
+        "input.mime_type": "application/json",
+        "output.mime_type": "application/json",
     }
+    assert "Song: Song 1," in sent["state"]
+    assert set(sent["questions"]) == set(answers)
+    assert answers["theme"]["score"] == pytest.approx(0.8 * LEVELS)
+    assert answers["qualification"] == {"type": "noul", "noul": 0.9}
 
 
 def test_the_request_id_is_recorded_when_one_is_bound(
@@ -367,8 +378,10 @@ def test_a_rate_limited_call_records_each_wait_as_an_event(
     assert call.status.status_code is not StatusCode.ERROR
 
 
-def test_no_lyric_text_reaches_a_span(exporter: InMemorySpanExporter) -> None:
-    """The decider is sent the passages, but no span holds them."""
+def test_lyric_text_is_only_in_the_input_of_the_decider_calls(
+    exporter: InMemorySpanExporter,
+) -> None:
+    """The decider is sent the passages; no other span holds them."""
     world = World()
     decider = MeteredDecider()
     world.decider = decider
@@ -378,5 +391,7 @@ def test_no_lyric_text_reaches_a_span(exporter: InMemorySpanExporter) -> None:
 
     assert any(LYRIC_SENTINEL in state for state in decider.states)
     spans = exporter.get_finished_spans()
-    assert spans
-    assert not any(LYRIC_SENTINEL in span.to_json() for span in spans)
+    holding = [span for span in spans if LYRIC_SENTINEL in span.to_json()]
+    assert holding
+    assert {span.name for span in holding} == {"decider_call"}
+    assert len(holding) == len(named(spans, "decider_call"))
