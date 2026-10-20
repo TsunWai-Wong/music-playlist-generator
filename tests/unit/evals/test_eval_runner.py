@@ -1,8 +1,8 @@
 """Tests for the search and decider evaluations in ``pop_can.evals.evaluator``.
 
-No service is needed. Searches are replaced by a fake that returns a fixed
-ranking, the catalog by a fake that makes up songs, and the decider by the fake
-the ``SongEvaluator`` tests use. The two committed ground-truth files are
+No service is needed. The text and vector searches are replaced by fakes that
+return a fixed ranking, the catalog by a fake that makes up songs, and the
+decider by the fake the ``SongEvaluator`` tests use. The two committed ground-truth files are
 loaded as they are, so a malformed row fails here and not in the middle of a
 long run.
 """
@@ -14,6 +14,7 @@ import pytest
 
 from pop_can.catalog.song_repository import Credit, Song
 from pop_can.config import Settings
+from pop_can.evals import charts
 from pop_can.evals.evaluator import (
     DeciderCase,
     DeciderOutcome,
@@ -31,9 +32,11 @@ from pop_can.playlist.evaluator import SongEvaluator
 from pop_can.playlist.models import (
     EvaluationScores,
     PlaylistRequest,
+    QueryKind,
     SongCandidate,
     SongSummary,
 )
+from pop_can.playlist.retrieval import join_words
 from tests.unit.playlist.test_evaluator import (
     FULL_ANSWERS,
     QUESTIONS,
@@ -55,6 +58,7 @@ LABELS = {
         "scenario": None,
     },
 }
+RRF_K = 60
 NO_MATCH_ANSWERS = {"theme": 0.4, "mood": 0.4, "scenario": 0.4, "qualification": 0.1}
 
 
@@ -62,12 +66,13 @@ def make_settings() -> Settings:
     """Build settings from ``config.toml`` with the limits the tests rely on.
 
     Returns:
-        Settings with a query plan of up to three queries and match limits of
+        Settings with a query plan of up to four queries and match limits of
         0.5 for the qualification and 0.4 per dimension.
     """
     return Settings(
         _env_file=None,
-        query_plan_max_count=3,
+        query_plan_max_count=4,
+        hybrid_text_weight=1.0,
         match_min_qualification=0.5,
         match_min_dimension=0.4,
     )
@@ -111,6 +116,31 @@ class FakeSearch:
         return [make_candidate(song_id) for song_id in self.ranking[:depth]]
 
 
+class QuerySearch:
+    """A search that returns the ranking chosen for the query, or nothing."""
+
+    def __init__(self, rankings: dict[str, list[int]]) -> None:
+        """Store the rankings to return.
+
+        Args:
+            rankings: Song ids, best first, by query text.
+        """
+        self.rankings = rankings
+
+    def __call__(self, query: str, depth: int) -> list[SongCandidate]:
+        """Return the front of the query's ranking.
+
+        Args:
+            query: The query text.
+            depth: How many results were asked for.
+
+        Returns:
+            The first ``depth`` songs chosen for the query; none if no ranking
+            was chosen for it.
+        """
+        return [make_candidate(i) for i in self.rankings.get(query, [])[:depth]]
+
+
 class FakeSongs:
     """A catalog that makes up a song for any id and records the ids asked for."""
 
@@ -137,24 +167,29 @@ class FakeSongs:
 
 
 def make_evaluator(
-    search_methods: dict[str, FakeSearch] | None = None,
+    text: FakeSearch | None = None,
+    vector: FakeSearch | None = None,
     songs: FakeSongs | None = None,
     decider: FakeDecider | None = None,
+    settings: Settings | None = None,
 ) -> Evalutator:
     """Build an evaluator over fakes.
 
     Args:
-        search_methods: The searches to compare, by name.
+        text: The full-text search.
+        vector: The semantic search.
         songs: The catalog to read songs from.
         decider: The decider to ask.
+        settings: The settings; the ones the tests rely on if omitted.
 
     Returns:
         The evaluator.
     """
-    settings = make_settings()
+    settings = settings or make_settings()
     return Evalutator(
         settings,
-        search_methods or {},
+        text or FakeSearch([]),
+        vector or FakeSearch([]),
         songs or FakeSongs(),
         SongEvaluator(decider or FakeDecider(), QUESTIONS, settings),
     )
@@ -221,39 +256,199 @@ def test_hit_rate_and_mrr_match_a_hand_calculation() -> None:
     assert Evalutator._calculate_mrr(results) == pytest.approx((1 + 1 / 3) / 3)
 
 
-def test_evaluate_search_cuts_every_k_from_one_search_per_query() -> None:
-    """Each query is searched once, at the largest K, and smaller K values slice it."""
-    search = FakeSearch([9, 8, 7, 6, 5, 4, 1, 3, 2, 10])
-    evaluator = make_evaluator({"fake": search})
+def search_scores(
+    evaluator: Evalutator,
+    cases: list[RetrievalCase],
+    k_values: list[int],
+    rrf_k_values: list[int] | None = None,
+    vector_weights: list[float] | None = None,
+) -> dict[tuple[str, str, int], SearchScore]:
+    """Score the searches and index the scores.
 
+    Args:
+        evaluator: The evaluator.
+        cases: The cases to search for.
+        k_values: How many results to look at.
+        rrf_k_values: Levels of the fusion constant; 60 if omitted.
+        vector_weights: Levels of the semantic weight; 1 if omitted.
+
+    Returns:
+        The scores by search, kind of query and K.
+    """
     scores = evaluator.evaluate_search(
-        [make_retrieval_case(1), make_retrieval_case(9)], [5, 10]
+        cases, k_values, rrf_k_values or [RRF_K], vector_weights or [1.0]
+    )
+    return {(score.method, score.query, score.k): score for score in scores}
+
+
+def test_evaluate_search_cuts_every_k_from_one_search_per_query() -> None:
+    """Each search runs once per query, to the pool depth, and every K slices it."""
+    ranking = [9, 8, 7, 6, 5, 4, 1, 3, 2, 10]
+    text, vector = FakeSearch(ranking), FakeSearch(ranking)
+    evaluator = make_evaluator(text, vector)
+    depth = evaluator.settings.candidate_pool_max
+
+    scores = search_scores(
+        evaluator, [make_retrieval_case(1), make_retrieval_case(9)], [5, 10]
     )
 
-    assert len(search.calls) == 2 * 3
-    assert {depth for _, depth in search.calls} == {10}
-    assert {score.query for score in scores} == {
+    for search in (text, vector):
+        assert len(search.calls) == 2 * 4
+        assert {called_depth for _, called_depth in search.calls} == {depth}
+    assert {method for method, _, _ in scores} == {
+        "text",
+        "vector",
+        "hybrid k=60 tw=1 vw=1",
+    }
+    assert {query for _, query, _ in scores} == {
         "theme",
         "theme_mood",
         "theme_scenario",
+        "theme_mood_scenario",
+        "merged_pool",
     }
-    at_5 = [score for score in scores if score.k == 5]
-    at_10 = [score for score in scores if score.k == 10]
-    assert all(score.hit_rate == 0.5 and score.mrr == 0.5 for score in at_5)
-    assert all(score.hit_rate == 1.0 for score in at_10)
-    assert all(score.mrr == pytest.approx((1 + 1 / 7) / 2) for score in at_10)
+    for (_, _, k), score in scores.items():
+        if k == 5:
+            assert score.hit_rate == 0.5 and score.mrr == 0.5
+        else:
+            assert score.hit_rate == 1.0
+            assert score.mrr == pytest.approx((1 + 1 / 7) / 2)
+
+
+def test_the_hybrid_search_is_scored_at_every_level_of_rrf_k() -> None:
+    """A low rrf_k favours the song both searches put first; a high one the song in both."""
+    text = FakeSearch([1, 11, 12, 13, 2])
+    vector = FakeSearch([20, 21, 22, 23, 2])
+    evaluator = make_evaluator(text, vector)
+
+    scores = search_scores(evaluator, [make_retrieval_case(1)], [1, 2], [1, 60])
+
+    assert scores["hybrid k=1 tw=1 vw=1", "theme", 1].hit_rate == 1.0
+    assert scores["hybrid k=60 tw=1 vw=1", "theme", 1].hit_rate == 0.0
+    assert scores["hybrid k=60 tw=1 vw=1", "theme", 2].hit_rate == 1.0
+    assert scores["text", "theme", 1].hit_rate == 1.0
+    assert scores["vector", "theme", 1].hit_rate == 0.0
+
+
+def test_the_hybrid_search_is_scored_at_every_level_of_the_vector_weight() -> None:
+    """Weighing the semantic ranking more moves its first song ahead of the text one."""
+    text = FakeSearch([1, 2])
+    vector = FakeSearch([2, 1])
+    evaluator = make_evaluator(text, vector)
+
+    scores = search_scores(
+        evaluator, [make_retrieval_case(1)], [1], vector_weights=[1.0, 2.0]
+    )
+
+    assert scores["hybrid k=60 tw=1 vw=1", "theme", 1].hit_rate == 1.0
+    assert scores["hybrid k=60 tw=1 vw=2", "theme", 1].hit_rate == 0.0
+
+
+def test_the_configured_text_weight_is_used_and_named() -> None:
+    """The text weight comes from the settings, and the name says which one ran."""
+    settings = make_settings().model_copy(update={"hybrid_text_weight": 3.0})
+    evaluator = make_evaluator(
+        FakeSearch([1, 2]), FakeSearch([2, 1]), settings=settings
+    )
+
+    scores = search_scores(
+        evaluator, [make_retrieval_case(1)], [1], vector_weights=[2.0]
+    )
+
+    assert scores["hybrid k=60 tw=3 vw=2", "theme", 1].hit_rate == 1.0
+
+
+def make_query_rankings(
+    theme: list[int],
+    theme_mood: list[int],
+    theme_scenario: list[int],
+    theme_mood_scenario: list[int],
+) -> dict[str, list[int]]:
+    """Name the ranking each query of the test request gets.
+
+    Args:
+        theme: The ranking for the theme query.
+        theme_mood: The ranking for the theme and mood query.
+        theme_scenario: The ranking for the theme and scenario query.
+        theme_mood_scenario: The ranking for the query with all three.
+
+    Returns:
+        The rankings by query text.
+    """
+    mood, scenario = REQUEST["mood"], REQUEST["scenario"]
+    return {
+        join_words(REQUEST["theme"]): theme,
+        join_words(REQUEST["theme"], *mood): theme_mood,
+        join_words(REQUEST["theme"], scenario): theme_scenario,
+        join_words(REQUEST["theme"], *mood, scenario): theme_mood_scenario,
+    }
+
+
+def test_the_merged_pool_ranks_a_song_several_queries_found_first() -> None:
+    """A song every query put second beats the song each query put first."""
+    settings = make_settings().model_copy(
+        update={f"query_weight_{kind.value}": 1.0 for kind in QueryKind}
+    )
+    rankings = make_query_rankings([2, 1], [3, 1], [4, 1], [5, 1])
+    evaluator = make_evaluator(QuerySearch(rankings), FakeSearch([]), settings=settings)
+
+    scores = search_scores(evaluator, [make_retrieval_case(1)], [1, 2])
+
+    for kind in QueryKind:
+        assert scores["text", kind.value, 1].hit_rate == 0.0
+    assert scores["text", "merged_pool", 1].hit_rate == 1.0
+    assert scores["text", "merged_pool", 1].mrr == 1.0
+    assert scores["hybrid k=60 tw=1 vw=1", "merged_pool", 1].hit_rate == 1.0
 
 
 @pytest.mark.parametrize(
-    ("cases", "k_values"),
-    [([], [5]), ([make_retrieval_case(1)], []), ([make_retrieval_case(1)], [0, 5])],
+    ("theme_weight", "full_weight", "expected_hit_rate"),
+    [(3.0, 1.0, 1.0), (1.0, 3.0, 0.0)],
 )
-def test_evaluate_search_rejects_no_cases_and_a_k_below_one(
-    cases: list[RetrievalCase], k_values: list[int]
+def test_the_merged_pool_counts_each_kind_of_query_by_its_weight(
+    theme_weight: float, full_weight: float, expected_hit_rate: float
 ) -> None:
-    """Dividing by zero cases and looking at no results are mistakes, not scores."""
+    """The query that counts more puts its first song first; its own score is unchanged."""
+    settings = make_settings().model_copy(
+        update={f"query_weight_{kind.value}": 1.0 for kind in QueryKind}
+        | {
+            "query_weight_theme": theme_weight,
+            "query_weight_theme_mood_scenario": full_weight,
+        }
+    )
+    rankings = make_query_rankings([2], [], [], [3])
+    evaluator = make_evaluator(QuerySearch(rankings), FakeSearch([]), settings=settings)
+
+    scores = search_scores(evaluator, [make_retrieval_case(2)], [1])
+
+    assert scores["text", "theme", 1].hit_rate == 1.0
+    assert scores["text", "merged_pool", 1].hit_rate == expected_hit_rate
+
+
+@pytest.mark.parametrize(
+    ("cases", "k_values", "rrf_k_values", "vector_weights"),
+    [
+        ([], [5], [60], [1.0]),
+        ([make_retrieval_case(1)], [], [60], [1.0]),
+        ([make_retrieval_case(1)], [0, 5], [60], [1.0]),
+        ([make_retrieval_case(1)], [5, 101], [60], [1.0]),
+        ([make_retrieval_case(1)], [5], [], [1.0]),
+        ([make_retrieval_case(1)], [5], [0], [1.0]),
+        ([make_retrieval_case(1)], [5], [60], []),
+        ([make_retrieval_case(1)], [5], [60], [0.0]),
+    ],
+)
+def test_evaluate_search_rejects_levels_that_cannot_be_scored(
+    cases: list[RetrievalCase],
+    k_values: list[int],
+    rrf_k_values: list[int],
+    vector_weights: list[float],
+) -> None:
+    """No cases, a K outside the pool, or a missing or non-positive level is a mistake."""
     with pytest.raises(ValueError):
-        make_evaluator({"fake": FakeSearch([1])}).evaluate_search(cases, k_values)
+        make_evaluator(FakeSearch([1]), FakeSearch([1])).evaluate_search(
+            cases, k_values, rrf_k_values, vector_weights
+        )
 
 
 def test_ground_truth_files_load_and_every_request_is_valid() -> None:
@@ -395,6 +590,17 @@ def test_the_command_line_needs_every_argument() -> None:
             parse_args(argv)
 
 
+def test_the_levels_to_compare_are_optional_lists() -> None:
+    """Omitted levels stay None, so the configured values are used instead."""
+    base = ["search", "--ground-truth", "cases.jsonl", "--k", "5"]
+
+    omitted = parse_args(base)
+    given = parse_args([*base, "--rrf-k", "10", "20", "--vector-weight", "1", "2.5"])
+
+    assert (omitted.rrf_k, omitted.vector_weight) == (None, None)
+    assert (given.rrf_k, given.vector_weight) == ([10, 20], [1.0, 2.5])
+
+
 def make_run(command: str, ran_at: datetime) -> EvaluationRun:
     """Build a search run with one score.
 
@@ -410,7 +616,12 @@ def make_run(command: str, ran_at: datetime) -> EvaluationRun:
         command=command,
         ran_at=ran_at,
         ground_truth=Path("cases.jsonl"),
-        parameters={"k": [5, 10]},
+        parameters={
+            "k": [5, 10],
+            "rrf_k": [20, 60],
+            "text_weight": 1.0,
+            "vector_weights": [1.0, 2.0],
+        },
         results=[score],
     )
 
@@ -447,3 +658,139 @@ def test_a_saved_run_reads_back_the_same(tmp_path: Path) -> None:
     for run in (search, decider):
         text = run.save(tmp_path).read_text(encoding="utf-8")
         assert EvaluationRun.model_validate_json(text) == run
+
+
+def make_levels_run() -> EvaluationRun:
+    """Build a search run that compares eight searches, as a run with levels does.
+
+    Returns:
+        The run: text, vector and six hybrid levels, each scored at two values
+        of K for two kinds of query.
+    """
+    methods = ["text", "vector"] + [
+        f"hybrid k={rrf_k} tw=1 vw={weight}"
+        for rrf_k in (10, 20, 60)
+        for weight in (1, 2)
+    ]
+    scores = [
+        SearchScore(
+            method=method,
+            query=query,
+            k=k,
+            hit_rate=0.1 * (number + 1),
+            mrr=0.05 * (number + 1),
+        )
+        for query in ("theme", "merged_pool")
+        for k in (5, 10)
+        for number, method in enumerate(methods)
+    ]
+    return EvaluationRun(
+        command="search",
+        ran_at=datetime(2026, 10, 20, 12, 21, 25, tzinfo=UTC),
+        ground_truth=Path("cases.jsonl"),
+        parameters={"k": [5, 10], "rrf_k": [10, 20, 60], "vector_weights": [1.0, 2.0]},
+        results=scores,
+    )
+
+
+def test_the_search_chart_has_a_line_for_every_level_being_compared() -> None:
+    """More searches than the three the chart started with each get a line and a legend entry."""
+    figure = charts.plot_run(make_levels_run())
+
+    [legend] = figure.legends
+    assert len(legend.get_texts()) == 8
+    assert len(figure.axes) == 2 * 2
+
+
+def test_a_decider_run_is_charted_as_bars() -> None:
+    """A saved decider run is drawn with the decider chart, whatever the evaluation."""
+    summary = summarize_decider(
+        [make_outcome("positive", include=True, match=True)], 0, 0.4
+    )
+    run = EvaluationRun(
+        command="decider",
+        ran_at=datetime(2026, 10, 20, 12, 0, 0, tzinfo=UTC),
+        ground_truth=Path("labels.jsonl"),
+        parameters={"sample_size": 1, "seed": 42},
+        results=summary,
+    )
+
+    assert len(charts.plot_run(run).axes) == 3
+
+
+def test_the_plot_command_charts_a_saved_run_beside_its_results_file(
+    tmp_path: Path,
+) -> None:
+    """The chart takes the results file's name, so each run has its own chart."""
+    results_file = make_levels_run().save(tmp_path)
+
+    charts.main(["plot", "--results", str(results_file)])
+
+    chart_file = results_file.with_suffix(".png")
+    assert chart_file.exists() and chart_file.stat().st_size > 0
+
+
+def test_the_chart_command_needs_the_results_file_to_plot() -> None:
+    """Plotting a saved run names its file; evaluating still takes the evaluator's arguments."""
+    assert charts.parse_args(["plot", "--results", "run.json"]).results == Path(
+        "run.json"
+    )
+    assert charts.parse_args(["search", "--ground-truth", "c.jsonl", "--k", "5"]).k == [
+        5
+    ]
+    with pytest.raises(SystemExit):
+        charts.parse_args(["plot"])
+
+
+@pytest.mark.parametrize(
+    ("highest", "expected"),
+    [(0.0, 0.1), (0.04, 0.1), (0.27, 0.3), (0.61, 0.7), (0.95, 1.0), (1.0, 1.0)],
+)
+def test_the_score_axis_stops_just_above_the_highest_score(
+    highest: float, expected: float
+) -> None:
+    """Differences of a few points stay visible, and the axis never passes 1."""
+    assert charts.axis_limit(highest) == pytest.approx(expected)
+
+
+def test_each_row_of_the_search_chart_is_scaled_to_its_own_scores() -> None:
+    """Hit rate and MRR are on different scales, so they do not share one axis."""
+    figure = charts.plot_run(make_levels_run())
+
+    hit_rate_top = figure.axes[0].get_ylim()[1]
+    mrr_top = figure.axes[-1].get_ylim()[1]
+    assert mrr_top < hit_rate_top
+
+
+def test_the_full_request_is_searched_as_one_more_combination() -> None:
+    """The theme, moods and scenario are joined into a fourth query, beside the planned three."""
+    text, vector = FakeSearch([1]), FakeSearch([1])
+    evaluator = make_evaluator(text, vector)
+
+    scores = search_scores(evaluator, [make_retrieval_case(1)], [1])
+
+    searched = [query for query, _ in text.calls]
+    assert searched == [
+        "starting over",
+        "starting over calm",
+        "starting over late-night driving",
+        "starting over calm late-night driving",
+    ]
+    assert {query for _, query, _ in scores} >= {"theme_mood_scenario"}
+
+
+def test_a_request_without_a_mood_has_no_full_request_combination() -> None:
+    """Without both a mood and a scenario the combination would repeat another query."""
+    case = RetrievalCase.model_validate(
+        {"song_id": 1, "title": "Title", "artist": "Artist"} | REQUEST | {"mood": []}
+    )
+    text = FakeSearch([1])
+    evaluator = make_evaluator(text, FakeSearch([1]))
+
+    scores = search_scores(evaluator, [case], [1])
+
+    assert [query for query, _ in text.calls] == [
+        "starting over",
+        "starting over late-night driving",
+    ]
+    assert "theme_mood_scenario" not in {query for _, query, _ in scores}

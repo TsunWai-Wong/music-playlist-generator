@@ -7,6 +7,11 @@
 
 elasticsearch_index = "lyrics"
 
+# Where each run of an evaluation in pop_can/evals writes its results, one file
+# per run, named after the evaluation and the time the run started. Relative to
+# the folder the command is run from.
+evaluation_results_dir = "pop_can/evals/results"
+
 # Size of the candidate pool handed to evaluation. Retrieval keeps at most
 # candidate_pool_max songs, and each search fetches that many; a pool smaller
 # than candidate_pool_min counts as thin. The minimum may not exceed the maximum,
@@ -75,13 +80,47 @@ passage_max_length = 200
 preferred_artist_boost = 5.0
 semantic_preferred_artist_boost = 0.05
 
-# How hybrid retrieval merges the full-text and semantic rankings. 60 is the
-# constant from the original Reciprocal Rank Fusion paper.
-rrf_k = 60
+# How hybrid retrieval merges the full-text and semantic rankings. The original
+# Reciprocal Rank Fusion paper used 60. On the 500-request search evaluation 20
+# found the right song in the first 10 results 6.9 points more often and ranked it
+# 1.9 points higher (MRR@10), with no loss at 30: a lower value lets a song that
+# one search ranks first outrank a song that both rank lower.
+rrf_k = 20
+
+# How much each ranking counts in that fusion: a song's fused score is the sum,
+# over the rankings that found it, of the ranking's weight divided by (rrf_k +
+# its rank). Only the ratio of the two weights matters. The semantic ranking is
+# the more reliable one, so it counts 1.5 times as much: on the 500-request
+# search evaluation that finds the right song in the first 30 results 2 to 3
+# points more often. Compare levels with the search evaluation
+# (python -m pop_can.evals.evaluator search --rrf-k ... --vector-weight ...).
+hybrid_text_weight = 1.0
+hybrid_vector_weight = 1.5
+
+# How hard the semantic search pushes down "hub" songs: songs so close to many
+# others that they come up for unrelated requests. A song's hubness is its mean
+# cosine similarity to its hubness_neighbours nearest songs; it is stored with
+# the embedding and refreshed by `python etl.py embed`. When the search ranks, it
+# subtracts vector_hubness_penalty times the hubness from the similarity, and
+# still reports the plain similarity. 0 turns the penalty off. On its own it
+# changes little; together with the weights below it adds about 3 points.
+vector_hubness_penalty = 0.25
+hubness_neighbours = 10
 
 # Most search queries built from one playlist request: the theme alone, with the
-# mood, and with the scenario.
-query_plan_max_count = 3
+# mood, with the scenario, and with both. A request without a mood or a scenario
+# has fewer.
+query_plan_max_count = 4
+
+# How much each kind of query counts in the candidate pool: a song's pool score
+# is the sum, over the queries that found it, of the query's weight times the
+# song's fused score. The theme words are inside every other query, so a
+# full-strength theme query counts them twice: halving it ranks the right song
+# higher.
+query_weight_theme = 0.5
+query_weight_theme_mood = 1.0
+query_weight_theme_scenario = 1.0
+query_weight_theme_mood_scenario = 1.0
 
 # When an evaluated song counts as a match. The decider rates a song's theme,
 # mood and scenario against levels of agreement; a score is how far up those

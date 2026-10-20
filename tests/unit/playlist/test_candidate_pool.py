@@ -29,6 +29,7 @@ from pop_can.playlist.retrieval import (
     build_candidate_pool,
     merge_passages,
     merge_query_results,
+    query_weights,
 )
 from pop_can.search.hybrid_search import HybridSearch
 
@@ -42,6 +43,7 @@ SCENARIO = RetrievalQuery(
     kind=QueryKind.THEME_SCENARIO, text="starting over late-night driving"
 )
 POOL_ORDER = [102, 105, 101, 106, 103, 104]
+EQUAL_WEIGHTS = dict.fromkeys(QueryKind, 1.0)
 
 
 @pytest.fixture(autouse=True)
@@ -59,9 +61,18 @@ def make_settings(**overrides: object) -> Settings:
 
     Returns:
         The settings. The pool defaults to 1 to 5 songs so that the cap is
-        easy to see.
+        easy to see, and to the three queries of the worked example, all
+        counting the same.
     """
-    fields = {"candidate_pool_min": 1, "candidate_pool_max": 5} | overrides
+    fields = {
+        "candidate_pool_min": 1,
+        "candidate_pool_max": 5,
+        "query_plan_max_count": 3,
+        "query_weight_theme": 1.0,
+        "query_weight_theme_mood": 1.0,
+        "query_weight_theme_scenario": 1.0,
+        "query_weight_theme_mood_scenario": 1.0,
+    } | overrides
     return Settings(_env_file=None, **fields)  # type: ignore[arg-type]
 
 
@@ -182,7 +193,9 @@ def snapshot(results: list[QueryResult]) -> list[Any]:
 
 
 def test_the_worked_example_is_pooled_in_score_order() -> None:
-    pool = merge_query_results(example_results(), pool_max=6, max_passages=3)
+    pool = merge_query_results(
+        example_results(), pool_max=6, max_passages=3, query_weights=EQUAL_WEIGHTS
+    )
 
     assert song_ids(pool) == POOL_ORDER
     expected_scores = {
@@ -200,14 +213,18 @@ def test_the_worked_example_is_pooled_in_score_order() -> None:
 
 
 def test_the_cap_keeps_the_best_five_and_the_lower_id_of_a_tie() -> None:
-    pool = merge_query_results(example_results(), pool_max=5, max_passages=3)
+    pool = merge_query_results(
+        example_results(), pool_max=5, max_passages=3, query_weights=EQUAL_WEIGHTS
+    )
 
     assert song_ids(pool) == [102, 105, 101, 106, 103]
 
 
 @pytest.mark.parametrize("cap", range(1, 9))
 def test_the_cap_is_always_honored_and_never_padded(cap: int) -> None:
-    pool = merge_query_results(example_results(), pool_max=cap, max_passages=3)
+    pool = merge_query_results(
+        example_results(), pool_max=cap, max_passages=3, query_weights=EQUAL_WEIGHTS
+    )
 
     assert song_ids(pool) == POOL_ORDER[:cap]
     assert len(set(song_ids(pool))) == len(pool)
@@ -218,7 +235,9 @@ def test_equal_scores_are_ordered_by_song_id_whatever_the_input_order() -> None:
     theme, theme_candidates = results[0]
     results[0] = (theme, list(reversed(theme_candidates)))
 
-    pool = merge_query_results(results, pool_max=6, max_passages=3)
+    pool = merge_query_results(
+        results, pool_max=6, max_passages=3, query_weights=EQUAL_WEIGHTS
+    )
 
     assert song_ids(pool) == POOL_ORDER
 
@@ -229,7 +248,9 @@ def test_overlapping_queries_give_one_candidate_per_song() -> None:
         for query in (THEME, MOOD, SCENARIO)
     ]
 
-    pool = merge_query_results(results, pool_max=10, max_passages=3)
+    pool = merge_query_results(
+        results, pool_max=10, max_passages=3, query_weights=EQUAL_WEIGHTS
+    )
 
     assert song_ids(pool) == [7, 8, 9]
     for candidate in pool:
@@ -242,7 +263,11 @@ def test_overlapping_queries_give_one_candidate_per_song() -> None:
 
 def test_every_querys_signals_survive_in_plan_order() -> None:
     results = example_results()
-    song_102 = by_id(merge_query_results(results, pool_max=6, max_passages=3))[102]
+    song_102 = by_id(
+        merge_query_results(
+            results, pool_max=6, max_passages=3, query_weights=EQUAL_WEIGHTS
+        )
+    )[102]
 
     assert song_102.hits == [
         QueryHit(kind=kind, signals=candidates[index].signals)
@@ -257,7 +282,9 @@ def test_every_querys_signals_survive_in_plan_order() -> None:
 
 def test_a_song_found_by_one_query_has_one_hit() -> None:
     song_106 = by_id(
-        merge_query_results(example_results(), pool_max=6, max_passages=3)
+        merge_query_results(
+            example_results(), pool_max=6, max_passages=3, query_weights=EQUAL_WEIGHTS
+        )
     )[106]
 
     assert [hit.kind for hit in song_106.hits] == [QueryKind.THEME_SCENARIO]
@@ -265,7 +292,11 @@ def test_a_song_found_by_one_query_has_one_hit() -> None:
 
 
 def test_signals_are_those_of_the_best_hit() -> None:
-    pool = by_id(merge_query_results(example_results(), pool_max=6, max_passages=3))
+    pool = by_id(
+        merge_query_results(
+            example_results(), pool_max=6, max_passages=3, query_weights=EQUAL_WEIGHTS
+        )
+    )
 
     assert pool[102].signals.text_rank == 1
     assert pool[102].signals.semantic_rank == 1
@@ -280,7 +311,9 @@ def test_the_earlier_query_wins_a_tie_between_hits() -> None:
         (MOOD, [make_candidate(7, semantic_rank=1)]),
     ]
 
-    [candidate] = merge_query_results(results, pool_max=5, max_passages=3)
+    [candidate] = merge_query_results(
+        results, pool_max=5, max_passages=3, query_weights=EQUAL_WEIGHTS
+    )
 
     assert candidate.signals.text_rank == 1
     assert candidate.signals.semantic_rank is None
@@ -294,7 +327,9 @@ def test_a_hit_without_a_fused_score_adds_nothing() -> None:
         (MOOD, [make_candidate(7, text_rank=1)]),
     ]
 
-    [candidate] = merge_query_results(results, pool_max=5, max_passages=3)
+    [candidate] = merge_query_results(
+        results, pool_max=5, max_passages=3, query_weights=EQUAL_WEIGHTS
+    )
 
     assert candidate.pool_score == pytest.approx(rrf(1))
     assert len(candidate.hits) == 2
@@ -305,7 +340,9 @@ def test_a_song_repeated_within_one_query_counts_once() -> None:
         (THEME, [make_candidate(7, text_rank=1), make_candidate(7, text_rank=5)])
     ]
 
-    [candidate] = merge_query_results(results, pool_max=5, max_passages=3)
+    [candidate] = merge_query_results(
+        results, pool_max=5, max_passages=3, query_weights=EQUAL_WEIGHTS
+    )
 
     assert len(candidate.hits) == 1
     assert candidate.pool_score == pytest.approx(rrf(1))
@@ -313,7 +350,9 @@ def test_a_song_repeated_within_one_query_counts_once() -> None:
 
 def test_the_worked_example_keeps_one_passage_from_each_query() -> None:
     song_102 = by_id(
-        merge_query_results(example_results(), pool_max=6, max_passages=3)
+        merge_query_results(
+            example_results(), pool_max=6, max_passages=3, query_weights=EQUAL_WEIGHTS
+        )
     )[102]
 
     assert [(p.passage_id, p.text) for p in song_102.passages] == [
@@ -329,7 +368,9 @@ def test_passages_numbered_by_different_searches_do_not_collide() -> None:
         (MOOD, [make_candidate(7, 1, passages=["second"])]),
     ]
 
-    [candidate] = merge_query_results(results, pool_max=5, max_passages=3)
+    [candidate] = merge_query_results(
+        results, pool_max=5, max_passages=3, query_weights=EQUAL_WEIGHTS
+    )
 
     assert [(p.passage_id, p.text) for p in candidate.passages] == [
         ("p1", "first"),
@@ -390,19 +431,36 @@ def test_a_passage_keeps_the_source_it_was_first_found_with() -> None:
 
 
 def test_no_results_give_an_empty_pool() -> None:
-    assert merge_query_results([], pool_max=5, max_passages=3) == []
-    assert merge_query_results([(THEME, [])], pool_max=5, max_passages=3) == []
+    assert (
+        merge_query_results([], pool_max=5, max_passages=3, query_weights=EQUAL_WEIGHTS)
+        == []
+    )
+    assert (
+        merge_query_results(
+            [(THEME, [])], pool_max=5, max_passages=3, query_weights=EQUAL_WEIGHTS
+        )
+        == []
+    )
 
 
 @pytest.mark.parametrize("pool_max", [0, -1])
 def test_a_cap_below_one_is_rejected(pool_max: int) -> None:
     with pytest.raises(ValueError, match="pool_max must be at least 1"):
-        merge_query_results(example_results(), pool_max=pool_max, max_passages=3)
+        merge_query_results(
+            example_results(),
+            pool_max=pool_max,
+            max_passages=3,
+            query_weights=EQUAL_WEIGHTS,
+        )
 
 
 def test_the_same_input_always_gives_the_same_pool() -> None:
-    first = merge_query_results(example_results(), pool_max=5, max_passages=3)
-    second = merge_query_results(example_results(), pool_max=5, max_passages=3)
+    first = merge_query_results(
+        example_results(), pool_max=5, max_passages=3, query_weights=EQUAL_WEIGHTS
+    )
+    second = merge_query_results(
+        example_results(), pool_max=5, max_passages=3, query_weights=EQUAL_WEIGHTS
+    )
 
     assert first == second
 
@@ -411,7 +469,9 @@ def test_the_inputs_are_not_changed_and_not_shared_with_the_pool() -> None:
     results = example_results()
     before = snapshot(results)
 
-    pool = merge_query_results(results, pool_max=6, max_passages=3)
+    pool = merge_query_results(
+        results, pool_max=6, max_passages=3, query_weights=EQUAL_WEIGHTS
+    )
     assert snapshot(results) == before
 
     for candidate in pool:
@@ -589,3 +649,74 @@ def test_an_error_from_a_search_is_not_swallowed() -> None:
 
     with pytest.raises(RuntimeError, match="search down"):
         build_pool(searcher, make_settings())
+
+
+def test_the_pool_score_is_each_hits_fused_score_times_its_querys_weight() -> None:
+    weights = {
+        QueryKind.THEME: 0.5,
+        QueryKind.THEME_MOOD: 1.0,
+        QueryKind.THEME_SCENARIO: 2.0,
+        QueryKind.THEME_MOOD_SCENARIO: 1.0,
+    }
+
+    pool = merge_query_results(
+        example_results(), pool_max=6, max_passages=3, query_weights=weights
+    )
+
+    for candidate in pool:
+        assert candidate.pool_score == pytest.approx(
+            sum(
+                weights[hit.kind] * (hit.signals.fused_score or 0.0)
+                for hit in candidate.hits
+            )
+        )
+
+
+def test_a_heavier_query_brings_its_own_best_song_to_the_front() -> None:
+    weights = dict.fromkeys(QueryKind, 0.01) | {QueryKind.THEME_SCENARIO: 100.0}
+    scenario_results = example_results()[2][1]
+
+    pool = merge_query_results(
+        example_results(), pool_max=6, max_passages=3, query_weights=weights
+    )
+
+    assert pool[0].song.song_id == scenario_results[0].song.song_id
+    assert pool[0].song.song_id != POOL_ORDER[0]
+
+
+def test_the_best_hit_is_chosen_by_fused_score_whatever_the_weights() -> None:
+    weights = dict.fromkeys(QueryKind, 1.0) | {QueryKind.THEME: 0.001}
+
+    equal = by_id(merge_query_results(example_results(), 6, 3, EQUAL_WEIGHTS))
+    weighted = by_id(merge_query_results(example_results(), 6, 3, weights))
+
+    assert weighted[102].signals == equal[102].signals
+
+
+def test_the_weight_of_each_kind_of_query_comes_from_the_settings() -> None:
+    settings = make_settings(
+        query_weight_theme=0.5,
+        query_weight_theme_mood=1.5,
+        query_weight_theme_scenario=2.5,
+        query_weight_theme_mood_scenario=3.5,
+    )
+
+    assert query_weights(settings) == {
+        QueryKind.THEME: 0.5,
+        QueryKind.THEME_MOOD: 1.5,
+        QueryKind.THEME_SCENARIO: 2.5,
+        QueryKind.THEME_MOOD_SCENARIO: 3.5,
+    }
+
+
+def test_the_built_pool_counts_each_query_as_much_as_its_setting_says() -> None:
+    settings = make_settings(
+        query_weight_theme=0.01,
+        query_weight_theme_mood=0.01,
+        query_weight_theme_scenario=100.0,
+    )
+    scenario_first = example_results()[2][1][0].song.song_id
+
+    pool = build_pool(make_searcher(example_results()), settings)
+
+    assert pool[0].song.song_id == scenario_first

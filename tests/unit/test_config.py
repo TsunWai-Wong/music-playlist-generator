@@ -98,8 +98,16 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.passage_max_length == 200
     assert settings.preferred_artist_boost == 5.0
     assert settings.semantic_preferred_artist_boost == 0.05
-    assert settings.rrf_k == 60
-    assert settings.query_plan_max_count == 3
+    assert settings.rrf_k == 20
+    assert settings.hybrid_text_weight == 1.0
+    assert settings.hybrid_vector_weight == 1.5
+    assert settings.vector_hubness_penalty == 0.25
+    assert settings.hubness_neighbours == 10
+    assert settings.query_plan_max_count == 4
+    assert settings.query_weight_theme == 0.5
+    assert settings.query_weight_theme_mood == 1.0
+    assert settings.query_weight_theme_scenario == 1.0
+    assert settings.query_weight_theme_mood_scenario == 1.0
     assert settings.match_min_qualification == 0.5
     assert settings.match_min_dimension == 0.4
     assert settings.ranking_weight_theme_at_min_variability == 0.6
@@ -165,7 +173,20 @@ def test_defaults_load_from_an_empty_environment() -> None:
             0.1,
         ),
         ("RRF_K", "30", "rrf_k", 30),
+        ("HYBRID_TEXT_WEIGHT", "0.5", "hybrid_text_weight", 0.5),
+        ("HYBRID_VECTOR_WEIGHT", "2", "hybrid_vector_weight", 2.0),
+        ("VECTOR_HUBNESS_PENALTY", "0.1", "vector_hubness_penalty", 0.1),
+        ("HUBNESS_NEIGHBOURS", "5", "hubness_neighbours", 5),
         ("QUERY_PLAN_MAX_COUNT", "2", "query_plan_max_count", 2),
+        ("QUERY_WEIGHT_THEME", "0.7", "query_weight_theme", 0.7),
+        ("QUERY_WEIGHT_THEME_MOOD", "1.5", "query_weight_theme_mood", 1.5),
+        ("QUERY_WEIGHT_THEME_SCENARIO", "2", "query_weight_theme_scenario", 2.0),
+        (
+            "QUERY_WEIGHT_THEME_MOOD_SCENARIO",
+            "0.3",
+            "query_weight_theme_mood_scenario",
+            0.3,
+        ),
         ("MATCH_MIN_QUALIFICATION", "0.7", "match_min_qualification", 0.7),
         ("MATCH_MIN_DIMENSION", "0.5", "match_min_dimension", 0.5),
         (
@@ -330,6 +351,17 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
             "semantic_preferred_artist_boost",
         ),
         ({"RRF_K": "0"}, "rrf_k"),
+        ({"HYBRID_TEXT_WEIGHT": "0"}, "hybrid_text_weight"),
+        ({"HYBRID_VECTOR_WEIGHT": "-1"}, "hybrid_vector_weight"),
+        ({"HYBRID_VECTOR_WEIGHT": "nan"}, "hybrid_vector_weight"),
+        ({"VECTOR_HUBNESS_PENALTY": "-0.1"}, "vector_hubness_penalty"),
+        ({"VECTOR_HUBNESS_PENALTY": "nan"}, "vector_hubness_penalty"),
+        ({"HUBNESS_NEIGHBOURS": "0"}, "hubness_neighbours"),
+        ({"QUERY_WEIGHT_THEME": "0"}, "query_weight_theme"),
+        (
+            {"QUERY_WEIGHT_THEME_MOOD_SCENARIO": "-1"},
+            "query_weight_theme_mood_scenario",
+        ),
         ({"QUERY_PLAN_MAX_COUNT": "0"}, "query_plan_max_count"),
         ({"MATCH_MIN_QUALIFICATION": "1.1"}, "match_min_qualification"),
         ({"MATCH_MIN_QUALIFICATION": "-0.1"}, "match_min_qualification"),

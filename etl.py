@@ -17,7 +17,8 @@ def main() -> None:
         choices=["init", "fetch", "transform", "embed", "all"],
         help=(
             "init: create schemas/tables; fetch: scrape new articles into raw; "
-            "transform: curate raw rows; embed: vectorise curated songs; "
+            "transform: curate raw rows; embed: vectorise curated songs and "
+            "refresh their hubness; "
             "all: fetch then transform (default)"
         ),
     )
@@ -36,9 +37,10 @@ def main() -> None:
 
         DataTransformer().run()
     elif args.command == "embed":
+        from pop_can.config import Settings
         from pop_can.etl.song_embedder import SongEmbedder
 
-        SongEmbedder().run()
+        SongEmbedder(hubness_neighbours=Settings().hubness_neighbours).run()
     else:
         from pop_can.etl.pipeline import ETLPipeline
 

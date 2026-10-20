@@ -1,6 +1,6 @@
 # Candidate pool: a worked example
 
-How the results of the three retrieval queries are merged into one bounded
+How the results of the retrieval queries are merged into one bounded
 candidate pool (PL-019 and PL-020). The code is `build_query_plan`,
 `build_candidate_pool` and `merge_query_results` in
 `pop_can/playlist/retrieval.py`. The songs below are fictional and every number
@@ -10,6 +10,13 @@ The request is the example from `PROJECT_SCOPE.md`: theme "starting over",
 moods "hopeful" and "slightly melancholic", scenario "late-night driving",
 preferred artists Coldplay and Radiohead. `rrf_k` is 60. The pool cap is 5 here
 so that it is easy to see; see [Settings](#settings) to set it.
+
+The example uses three queries that count the same, as the tests do. The
+configured plan also has a fourth query, the theme with the moods and the
+scenario, and each kind of query has a weight: a song's `pool_score` is the sum
+of its hits' fused scores, each times its query's weight, so a query with a
+weight of 0.5 counts half as much. The method is the same, only the numbers
+differ.
 
 ## 1. The three searches
 
@@ -29,7 +36,8 @@ avoid (none here). The boost is already inside the scores above.
 ## 2. Merge by song id
 
 There are six distinct songs across ten results. A song keeps one hit per query
-that found it, and its `pool_score` is the sum of those hits' fused scores.
+that found it, and its `pool_score` is the sum of those hits' fused scores (each
+times its query's weight, which is 1 in this example).
 
 | Song | Found by | Per-query fused | `pool_score` | `signals` copied from |
 |---|---|---|---|---|
@@ -105,7 +113,8 @@ environment variable of the same name in upper case, for example
 |---|---|
 | `candidate_pool_max` | The cap (5 in the example, 100 in `config.toml`). Each search also fetches this many songs, so one query alone could fill the pool. |
 | `candidate_pool_min` | A pool smaller than this counts as thin. It is not enforced when building the pool; the caller compares `len(pool)` with it. It may not exceed `candidate_pool_max`, so lower both to try a small pool. |
-| `query_plan_max_count` | Most queries built from a request (3: theme, theme + mood, theme + scenario). |
+| `query_plan_max_count` | Most queries built from a request (4 in `config.toml`: theme, theme + mood, theme + scenario, theme + mood + scenario; the example uses 3). |
+| `query_weight_theme`, `query_weight_theme_mood`, `query_weight_theme_scenario`, `query_weight_theme_mood_scenario` | How much each kind of query counts in the `pool_score` (1 in the example). |
 | `passage_max_count`, `passage_max_length` | Passages kept per song, and their length. |
 | `preferred_artist_boost`, `semantic_preferred_artist_boost` | How strongly each search lifts the preferred artists. |
 | `rrf_k` | The fusion constant inside each query's `fused_score`. |

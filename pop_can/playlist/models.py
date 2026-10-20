@@ -351,6 +351,7 @@ class QueryKind(StrEnum):
     THEME = "theme"
     THEME_MOOD = "theme_mood"
     THEME_SCENARIO = "theme_scenario"
+    THEME_MOOD_SCENARIO = "theme_mood_scenario"
 
 
 class PassageSource(StrEnum):
@@ -450,10 +451,10 @@ class RetrievalSignals(StrictModel):
         semantic_score: Raw cosine similarity from the vector search, without
             any boost.
         semantic_rank: 1-based position in the vector results; 1 is best.
-        semantic_boost: What a preferred singer added to the cosine similarity
-            to rank the song in the vector results; ``None`` if nothing was
-            added. A song can outrank one with a higher ``semantic_score``
-            only by this much.
+        semantic_boost: What was added to the cosine similarity to rank the song
+            in the vector results: a preferred singer's boost, less the
+            hubness penalty; ``None`` if nothing was added. A song can outrank
+            one with a higher ``semantic_score`` only by this much.
         fused_score: Reciprocal Rank Fusion score: the sum of
             ``1 / (rrf_k + rank)`` over the rankings that found the song, with
             ranks counted from 1. It uses ``text_rank`` and ``semantic_rank``,
@@ -498,9 +499,9 @@ class SongCandidate(StrictModel):
         hits: How each query found the song, in query order; at most one per
             kind. Empty unless the candidate comes from the pool.
         pool_score: The sum of the hits' ``fused_score``, which is Reciprocal
-            Rank Fusion over every ranking that found the song; a hit without
-            a ``fused_score`` adds nothing. ``None`` unless the candidate comes
-            from the pool.
+            Rank Fusion over every ranking that found the song, each times the
+            weight of its query's kind; a hit without a ``fused_score`` adds
+            nothing. ``None`` unless the candidate comes from the pool.
     """
 
     song: SongSummary

@@ -2,9 +2,14 @@
 
 Two evaluations read the ground-truth files in ``pop_can/evals/data``:
 
-* ``evaluate_search`` runs each row's request through the text, vector and
-  hybrid search, once for every query of the production query plan, and reports
-  Hit Rate@K and MRR@K for finding the row's song.
+* ``evaluate_search`` runs each row's request through the text and vector
+  search, once for every query of the production query plan (the theme alone,
+  with the moods, with the scenario and with both), and reports Hit Rate@K and
+  MRR@K for finding the row's song. The hybrid search is fused
+  from the same results at every pairing of the ``--rrf-k`` and
+  ``--vector-weight`` levels you give, so the report shows what each level
+  changes. Every search is also scored on the merged pool: the results of the
+  four queries merged the way the playlist workflow merges them.
 * ``evaluate_decider`` asks the decider about a song for each of its requests
   and compares the scores and the ``match`` with the labels.
 
@@ -15,7 +20,8 @@ to ``<command>_<YYYYmmdd_HHMMSS>.json`` in ``evaluation_results_dir``
 can take about 40 seconds, so keep ``--sample-size`` small to try it::
 
     uv run python -m pop_can.evals.evaluator search \\
-        --ground-truth pop_can/evals/data/ground_truth.jsonl --k 5 10 20 30
+        --ground-truth pop_can/evals/data/ground_truth.jsonl --k 5 10 20 30 \\
+        --rrf-k 10 20 60 --vector-weight 1 2
     uv run python -m pop_can.evals.evaluator decider \\
         --ground-truth pop_can/evals/data/evaluator_ground_truth.jsonl \\
         --sample-size 10 --seed 42
@@ -23,10 +29,12 @@ can take about 40 seconds, so keep ``--sample-size`` small to try it::
 
 import argparse
 import random
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime
+from functools import partial
+from itertools import product
 from pathlib import Path
-from typing import Protocol, Self
+from typing import NamedTuple, Protocol, Self
 
 from pydantic import BaseModel, model_validator
 from tqdm import tqdm
@@ -44,9 +52,16 @@ from pop_can.playlist.models import (
     SongSummary,
     StrictModel,
 )
-from pop_can.playlist.retrieval import CandidateRetriever, build_query_plan
+from pop_can.playlist.retrieval import (
+    CandidateRetriever,
+    build_query_plan,
+    merge_query_results,
+    query_weights,
+)
+from pop_can.search.hybrid_search import fuse_rankings
 
 type SearchFunction = Callable[[str, int], Sequence[SongCandidate]]
+type Parameter = int | float | list[int] | list[float]
 
 
 class RetrievalCase(StrictModel):
@@ -134,8 +149,11 @@ class SearchScore(StrictModel):
     """How well one search found the right song with one kind of query.
 
     Attributes:
-        method: The search: ``text``, ``vector`` or ``hybrid``.
-        query: The kind of query, such as ``theme`` or ``theme_mood``.
+        method: The search: ``text``, ``vector`` or a hybrid level such as
+            ``hybrid k=20 tw=1 vw=2`` (``k`` is ``rrf_k``, ``tw`` and ``vw`` the
+            text and vector weights).
+        query: The kind of query, such as ``theme`` or ``theme_mood``, or
+            ``merged_pool`` for the pool the queries make together.
         k: How many results were looked at.
         hit_rate: The share of cases whose song is among the first ``k``.
         mrr: The mean of ``1 / rank`` of the song, counting 0 when it is not
@@ -155,7 +173,7 @@ class SearchScore(StrictModel):
             The line.
         """
         return (
-            f"{self.query:<15} K={self.k:<3} {self.method:<7} "
+            f"{self.query:<15} K={self.k:<3} {self.method:<26} "
             f"hit rate {self.hit_rate:.3f}  MRR {self.mrr:.3f}"
         )
 
@@ -231,14 +249,15 @@ class EvaluationRun(StrictModel):
         command: The evaluation that ran: ``search`` or ``decider``.
         ran_at: When the run started, with its UTC offset.
         ground_truth: The ground-truth file the run read.
-        parameters: The other arguments of the run, such as ``k`` or ``seed``.
+        parameters: The other arguments of the run, such as ``k``, ``rrf_k`` or
+            ``seed``.
         results: The scores of the run.
     """
 
     command: str
     ran_at: datetime
     ground_truth: Path
-    parameters: dict[str, int | list[int]]
+    parameters: dict[str, Parameter]
     results: list[SearchScore] | DeciderSummary
 
     def save(self, directory: Path) -> Path:
@@ -409,32 +428,73 @@ def summarize_decider(
     )
 
 
+class SearchOutcome(NamedTuple):
+    """What the two searches found for one query.
+
+    Attributes:
+        song_id: The song the query should find.
+        text: The full-text results, best first.
+        vector: The semantic results, best first.
+    """
+
+    song_id: int
+    text: list[SongCandidate]
+    vector: list[SongCandidate]
+
+
+type Fuser = Callable[[SearchOutcome], list[SongCandidate]]
+
+
+def fuse_outcome(
+    outcome: SearchOutcome, rrf_k: int, text_weight: float, vector_weight: float
+) -> list[SongCandidate]:
+    """Fuse the two rankings of an outcome the way the hybrid search does.
+
+    Args:
+        outcome: What the two searches found.
+        rrf_k: The Reciprocal Rank Fusion constant.
+        text_weight: How much the full-text ranking counts.
+        vector_weight: How much the semantic ranking counts.
+
+    Returns:
+        The candidates with their fused scores, best first.
+    """
+    return fuse_rankings(
+        outcome.text, outcome.vector, rrf_k, text_weight, vector_weight
+    )
+
+
 class Evalutator:
     """Scores search and the decider against ground-truth cases."""
 
     settings: Settings
-    search_methods: Mapping[str, SearchFunction]
+    text_search: SearchFunction
+    vector_search: SearchFunction
     songs: SongSource
     song_evaluator: SongEvaluator
 
     def __init__(
         self,
         settings: Settings,
-        search_methods: Mapping[str, SearchFunction],
+        text_search: SearchFunction,
+        vector_search: SearchFunction,
         songs: SongSource,
         song_evaluator: SongEvaluator,
     ) -> None:
         """Store what the evaluations need.
 
         Args:
-            settings: Settings that hold the query plan and request limits.
-            search_methods: The searches to compare, by name. Each takes a query
-                and how many results to return, best first.
+            settings: Settings that hold the query plan, pool size, text weight
+                and request limits.
+            text_search: The full-text search. It takes a query and how many
+                results to return, best first.
+            vector_search: The semantic search, called the same way.
             songs: Where to read the songs the decider is asked about.
             song_evaluator: The song evaluator to measure.
         """
         self.settings = settings
-        self.search_methods = search_methods
+        self.text_search = text_search
+        self.vector_search = vector_search
         self.songs = songs
         self.song_evaluator = song_evaluator
 
@@ -448,58 +508,87 @@ class Evalutator:
             settings: The application settings.
 
         Returns:
-            An evaluator comparing the text, vector and hybrid search.
+            An evaluator of the text, vector and hybrid search.
         """
         retriever = CandidateRetriever.from_settings(settings)
-        hybrid = retriever.searcher
-        search_methods: dict[str, SearchFunction] = {
-            "text": lambda query, depth: hybrid.text_searcher.search(
-                query, depth, settings.passage_max_count, settings.passage_max_length
-            ),
-            "vector": hybrid.vector_searcher.search,
-            "hybrid": lambda query, depth: hybrid.search(
-                query,
-                num_results=depth,
-                pool_size=settings.candidate_pool_max,
-                max_passages=settings.passage_max_count,
-                max_passage_length=settings.passage_max_length,
-            ),
-        }
+        searcher = retriever.searcher
         return cls(
             settings,
-            search_methods,
+            lambda query, depth: searcher.text_searcher.search(
+                query, depth, settings.passage_max_count, settings.passage_max_length
+            ),
+            searcher.vector_searcher.search,
             retriever.songs,
             SongEvaluator.from_settings(settings),
         )
 
     def evaluate_search(
-        self, cases: Sequence[RetrievalCase], k_values: Sequence[int]
+        self,
+        cases: Sequence[RetrievalCase],
+        k_values: Sequence[int],
+        rrf_k_values: Sequence[int],
+        vector_weights: Sequence[float],
     ) -> list[SearchScore]:
-        """Score every search on every kind of query at every K.
+        """Score the text and vector searches and every level of the hybrid search.
 
-        Each search runs once per query, at the largest K, and the smaller K
-        values are cut from the same ranking.
+        Both searches run once per query, to the depth of the candidate pool.
+        The hybrid search is fused from those same results at every pairing of
+        ``rrf_k_values`` and ``vector_weights``, with the configured text
+        weight, so the levels differ only in how the rankings are fused. The
+        smaller K values are cut from the same rankings. After the scores for
+        each kind of query come those of the ``merged_pool``: for each case,
+        the results of its queries merged by ``merge_query_results`` with the
+        configured query weights, as the playlist workflow merges them. Each
+        query's results are first cut to ``candidate_pool_max``, as a hybrid
+        search cuts them. The text and vector searches alone are merged the
+        same way, each ranking scored with the configured ``rrf_k``.
 
         Args:
             cases: The requests and the song each should find.
-            k_values: How many results to look at; each at least 1.
+            k_values: How many results to look at; each at least 1 and at most
+                ``candidate_pool_max``.
+            rrf_k_values: Levels of the fusion constant; each at least 1.
+            vector_weights: Levels of the semantic ranking's weight; each above
+                0.
 
         Returns:
             The scores, which are also printed.
 
         Raises:
-            ValueError: If there are no cases, or a K is below 1.
+            ValueError: If there are no cases, or a K, an ``rrf_k`` or a weight
+                is missing or out of range.
         """
+        depth = self.settings.candidate_pool_max
         if not cases:
             raise ValueError("The ground truth has no cases.")
-        if not k_values or min(k_values) < 1:
-            raise ValueError("Every K must be at least 1.")
+        if not k_values or not 1 <= min(k_values) <= max(k_values) <= depth:
+            raise ValueError(f"Every K must be from 1 to candidate_pool_max ({depth}).")
+        if not rrf_k_values or min(rrf_k_values) < 1:
+            raise ValueError("Every rrf_k must be at least 1.")
+        if not vector_weights or min(vector_weights) <= 0:
+            raise ValueError("Every vector weight must be above 0.")
+
+        fusers = self._fusers(rrf_k_values, vector_weights)
+        kind_weights = query_weights(self.settings)
+        lines: dict[str, dict[str, list[list[int]]]] = {}
+        for found in self._conduct_search(cases, depth):
+            song_id = found[0][1].song_id
+            for method, fuser in fusers.items():
+                fused = [(query, fuser(outcome)[:depth]) for query, outcome in found]
+                rankings = {query.kind.value: ranked for query, ranked in fused}
+                rankings["merged_pool"] = merge_query_results(
+                    fused, depth, self.settings.passage_max_count, kind_weights
+                )
+                for name, ranked in rankings.items():
+                    lines.setdefault(name, {}).setdefault(method, []).append(
+                        [int(candidate.song.song_id == song_id) for candidate in ranked]
+                    )
+
         scores: list[SearchScore] = []
-        for method, search in self.search_methods.items():
-            results = self._conduct_search(method, search, cases, max(k_values))
-            for query, lines in results.items():
-                for k in k_values:
-                    cut = [line[:k] for line in lines]
+        for query, method_lines in lines.items():
+            for k in sorted(k_values):
+                for method, case_lines in method_lines.items():
+                    cut = [line[:k] for line in case_lines]
                     scores.append(
                         SearchScore(
                             method=method,
@@ -509,7 +598,11 @@ class Evalutator:
                             mrr=self._calculate_mrr(cut),
                         )
                     )
-        for score in sorted(scores, key=lambda s: (s.query, s.k, s.method)):
+        previous = scores[0].query
+        for score in scores:
+            if score.query != previous:
+                print()
+                previous = score.query
             print(score.describe())
         return scores
 
@@ -597,33 +690,70 @@ class Evalutator:
         request = self._request(case.theme, case.mood, case.scenario)
         return build_query_plan(request, self.settings.query_plan_max_count)
 
-    def _conduct_search(
-        self,
-        name: str,
-        search_method: SearchFunction,
-        cases: Sequence[RetrievalCase],
-        depth: int,
-    ) -> dict[str, list[list[int]]]:
-        """Run one search for every query of every case.
+    def _fusers(
+        self, rrf_k_values: Sequence[int], vector_weights: Sequence[float]
+    ) -> dict[str, Fuser]:
+        """Name every search to score and say how to rank an outcome with it.
+
+        The text and vector searches alone are ranked with the configured
+        ``rrf_k`` and weights, which only matter once their queries are merged.
 
         Args:
-            name: The search's name, shown with the progress.
-            search_method: The search to run.
-            cases: The requests and the song each should find.
-            depth: How many results to fetch for each query.
+            rrf_k_values: Levels of the fusion constant.
+            vector_weights: Levels of the semantic ranking's weight.
 
         Returns:
-            For each kind of query, one list per case holding 1 where the
-            result is the case's song and 0 elsewhere, best result first.
+            The text and vector searches, then one hybrid search for each
+            pairing of the levels, by name.
         """
-        results: dict[str, list[list[int]]] = {}
-        for case in tqdm(cases, desc=f"Conducting searches ({name})"):
-            for query in self._query_plan(case):
-                found = search_method(query.text, depth)
-                results.setdefault(query.kind.value, []).append(
-                    [int(result.song.song_id == case.song_id) for result in found]
+        text_weight = self.settings.hybrid_text_weight
+        fixed = partial(
+            fuse_outcome,
+            rrf_k=self.settings.rrf_k,
+            text_weight=text_weight,
+            vector_weight=self.settings.hybrid_vector_weight,
+        )
+        fusers: dict[str, Fuser] = {
+            "text": lambda outcome: fixed(outcome._replace(vector=[])),
+            "vector": lambda outcome: fixed(outcome._replace(text=[])),
+        }
+        for rrf_k, vector_weight in product(rrf_k_values, vector_weights):
+            name = f"hybrid k={rrf_k} tw={text_weight:g} vw={vector_weight:g}"
+            fusers[name] = partial(
+                fuse_outcome,
+                rrf_k=rrf_k,
+                text_weight=text_weight,
+                vector_weight=vector_weight,
+            )
+        return fusers
+
+    def _conduct_search(
+        self, cases: Sequence[RetrievalCase], depth: int
+    ) -> list[list[tuple[RetrievalQuery, SearchOutcome]]]:
+        """Run both searches for every query of every case.
+
+        Args:
+            cases: The requests and the song each should find.
+            depth: How many results to fetch for each query from each search.
+
+        Returns:
+            For each case, its queries in plan order with what the searches
+            found for each.
+        """
+        return [
+            [
+                (
+                    query,
+                    SearchOutcome(
+                        case.song_id,
+                        list(self.text_search(query.text, depth)),
+                        list(self.vector_search(query.text, depth)),
+                    ),
                 )
-        return results
+                for query in self._query_plan(case)
+            ]
+            for case in tqdm(cases, desc="Conducting searches")
+        ]
 
     @staticmethod
     def _calculate_hit_rate(results: Sequence[Sequence[int]]) -> float:
@@ -656,26 +786,44 @@ class Evalutator:
 
 
 def run_search(
-    settings: Settings, ground_truth: Path, k_values: Sequence[int]
+    settings: Settings,
+    ground_truth: Path,
+    k_values: Sequence[int],
+    rrf_k_values: Sequence[int] | None,
+    vector_weights: Sequence[float] | None,
 ) -> tuple[list[SearchScore], Path]:
     """Evaluate the searches and write the run to a results file.
 
     Args:
-        settings: The application settings; they name the results folder.
+        settings: The application settings; they name the results folder and
+            the text weight.
         ground_truth: The JSON Lines file of ``RetrievalCase`` rows.
         k_values: How many results to look at; each at least 1.
+        rrf_k_values: Levels of the fusion constant to compare; the configured
+            ``rrf_k`` if ``None``.
+        vector_weights: Levels of the semantic ranking's weight to compare; the
+            configured ``hybrid_vector_weight`` if ``None``.
 
     Returns:
         The scores and the results file.
     """
+    rrf_k_values = rrf_k_values or [settings.rrf_k]
+    vector_weights = vector_weights or [settings.hybrid_vector_weight]
     cases = load_cases(ground_truth, RetrievalCase)
     ran_at = datetime.now().astimezone()
-    scores = Evalutator.from_settings(settings).evaluate_search(cases, k_values)
+    scores = Evalutator.from_settings(settings).evaluate_search(
+        cases, k_values, rrf_k_values, vector_weights
+    )
     run = EvaluationRun(
         command="search",
         ran_at=ran_at,
         ground_truth=ground_truth,
-        parameters={"k": list(k_values)},
+        parameters={
+            "k": list(k_values),
+            "rrf_k": list(rrf_k_values),
+            "text_weight": settings.hybrid_text_weight,
+            "vector_weights": list(vector_weights),
+        },
         results=scores,
     )
     path = run.save(settings.evaluation_results_dir)
@@ -714,6 +862,37 @@ def run_decider(
     return summary, path
 
 
+def add_commands(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    """Add the ``search`` and ``decider`` commands and their arguments.
+
+    Args:
+        commands: The sub-commands of a parser, which gain the two evaluations.
+    """
+    search = commands.add_parser("search", help="Hit Rate@K and MRR@K of the searches")
+    search.add_argument("--ground-truth", type=Path, required=True)
+    search.add_argument("--k", type=int, nargs="+", required=True)
+    search.add_argument(
+        "--rrf-k",
+        type=int,
+        nargs="+",
+        help="levels of the fusion constant to compare; the configured rrf_k if omitted",
+    )
+    search.add_argument(
+        "--vector-weight",
+        type=float,
+        nargs="+",
+        help="levels of the semantic ranking's weight to compare; the configured "
+        "hybrid_vector_weight if omitted",
+    )
+
+    decider = commands.add_parser("decider", help="the decider against the labels")
+    decider.add_argument("--ground-truth", type=Path, required=True)
+    decider.add_argument("--sample-size", type=int, required=True)
+    decider.add_argument("--seed", type=int, required=True)
+
+
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     """Parse the command line.
 
@@ -726,16 +905,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Measure search or the song evaluator against ground truth."
     )
-    commands = parser.add_subparsers(dest="command", required=True)
-
-    search = commands.add_parser("search", help="Hit Rate@K and MRR@K of the searches")
-    search.add_argument("--ground-truth", type=Path, required=True)
-    search.add_argument("--k", type=int, nargs="+", required=True)
-
-    decider = commands.add_parser("decider", help="the decider against the labels")
-    decider.add_argument("--ground-truth", type=Path, required=True)
-    decider.add_argument("--sample-size", type=int, required=True)
-    decider.add_argument("--seed", type=int, required=True)
+    add_commands(parser.add_subparsers(dest="command", required=True))
     return parser.parse_args(argv)
 
 
@@ -748,7 +918,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
     settings = Settings()
     if args.command == "search":
-        run_search(settings, args.ground_truth, args.k)
+        run_search(settings, args.ground_truth, args.k, args.rrf_k, args.vector_weight)
     else:
         run_decider(settings, args.ground_truth, args.sample_size, args.seed)
 

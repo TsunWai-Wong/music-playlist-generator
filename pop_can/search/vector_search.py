@@ -36,6 +36,11 @@ SINGER_MATCH_SQL = Template(
     )"""
 )
 
+# A hub song is close to many others, so it comes up for unrelated requests. Its
+# stored hubness, scaled by the penalty, is taken off its score when ranking. A
+# song with no stored hubness is not penalized.
+HUBNESS_PENALTY_SQL = "(-%(hubness_penalty)s * COALESCE(e.hubness, 0))"
+
 PREFERRED_BOOST_SQL = (
     "CASE WHEN "
     + SINGER_MATCH_SQL.substitute(names="preferred_singers")
@@ -85,14 +90,19 @@ ORDER BY n.score + n.boost DESC
 
 
 def build_nearest_songs_sql(
-    boosted: bool, avoids: bool, excludes_song: bool = False
+    boosted: bool,
+    avoids: bool,
+    excludes_song: bool = False,
+    penalized: bool = False,
 ) -> str:
-    """Assemble the nearest-songs statement for the artist options in use.
+    """Assemble the nearest-songs statement for the options in use.
 
     Only constant fragments are joined, never caller text: singer names and the
-    boost stay bound parameters. Without a boost the results are ordered by
-    plain distance, which is the expression a vector index can serve; with one
-    they are ordered by distance minus the boost, which needs an exact scan.
+    boost stay bound parameters. The boost is what ranking adds to the cosine
+    similarity: a preferred singer's boost and the hubness penalty, which is
+    negative. Without a boost the results are ordered by plain distance, which
+    is the expression a vector index can serve; with one they are ordered by
+    distance minus the boost, which needs an exact scan.
 
     Args:
         boosted: Whether songs by preferred singers get a boost. The statement
@@ -101,17 +111,29 @@ def build_nearest_songs_sql(
             then needs ``avoided_singers``.
         excludes_song: Whether one song is left out, however close it is.
             The statement then needs ``excluded_song_id``.
+        penalized: Whether hub songs are pushed down. The statement then needs
+            ``hubness_penalty``.
 
     Returns:
         The SQL, with ``query_vector``, ``model_name`` and ``num_results``
         always required.
     """
+    boosts = [
+        sql
+        for used, sql in (
+            (boosted, PREFERRED_BOOST_SQL),
+            (penalized, HUBNESS_PENALTY_SQL),
+        )
+        if used
+    ]
+    boost = "0"
     order_by = DISTANCE_SQL
-    if boosted:
-        order_by = f"({DISTANCE_SQL}) - {PREFERRED_BOOST_SQL}"
+    if boosts:
+        boost = boosts[0] if len(boosts) == 1 else "(" + " + ".join(boosts) + ")"
+        order_by = f"({DISTANCE_SQL}) - {boost}"
     return NEAREST_SONGS_SQL.substitute(
         distance=DISTANCE_SQL,
-        boost=PREFERRED_BOOST_SQL if boosted else "0",
+        boost=boost,
         seed_filter=SEED_FILTER_SQL if excludes_song else "",
         avoided_filter=AVOIDED_FILTER_SQL if avoids else "",
         order_by=order_by,
@@ -137,6 +159,7 @@ def build_nearest_songs_query(
     preferred_boost: float | None,
     avoided_singers: list[str] | None,
     excluded_song_id: int | None = None,
+    hubness_penalty: float | None = None,
 ) -> tuple[str, dict[str, object]]:
     """Build the statement and parameters for one nearest-songs search.
 
@@ -157,6 +180,8 @@ def build_nearest_songs_query(
         avoided_singers: Singers whose songs must not be returned.
         excluded_song_id: A song that must not be returned, left out before
             the limit is applied.
+        hubness_penalty: How much each song's stored hubness is taken off its
+            similarity when ranking. ``None`` or 0 leaves the ranking alone.
 
     Returns:
         The SQL and the parameters it binds. Parameters for an option that is
@@ -181,8 +206,13 @@ def build_nearest_songs_query(
         parameters["avoided_singers"] = avoided
     if excluded_song_id is not None:
         parameters["excluded_song_id"] = excluded_song_id
+    if hubness_penalty:
+        parameters["hubness_penalty"] = hubness_penalty
     statement = build_nearest_songs_sql(
-        bool(preferred), bool(avoided), excluded_song_id is not None
+        bool(preferred),
+        bool(avoided),
+        excluded_song_id is not None,
+        bool(hubness_penalty),
     )
     return statement, parameters
 
@@ -223,31 +253,45 @@ class VectorSearch:
     """Semantic search over the stored song embeddings."""
 
     embedder: Embedder
+    hubness_penalty: float
     db: Database
     songs: SongRepository
 
-    def __init__(self, embedder: Embedder, db: Database | None = None) -> None:
+    def __init__(
+        self, embedder: Embedder, hubness_penalty: float, db: Database | None = None
+    ) -> None:
         """Store what a search needs.
 
         Args:
             embedder: Encodes queries into the embeddings' vector space.
+            hubness_penalty: How much a song's hubness is taken off its
+                similarity when ``search`` ranks; 0 turns the penalty off.
             db: The database holding the embeddings; a new ``Database`` if
                 omitted.
         """
         self.embedder = embedder
+        self.hubness_penalty = hubness_penalty
         self.db = db if db is not None else Database()
         self.songs = SongRepository(self.db)
 
-    def embedd_documents(self) -> int:
+    def embedd_documents(self, hubness_neighbours: int) -> int:
         """Embed every song that still needs a vector, and store it.
 
         Delegates to the ETL stage rather than repeating it: embeddings are
         written in exactly one place, so the ``source_sha`` skip logic and the
-        ``etl_runs`` batch record apply here too. Returns the number embedded.
+        ``etl_runs`` batch record apply here too. The songs' hubness is
+        refreshed afterwards.
+
+        Args:
+            hubness_neighbours: How many of its nearest songs a song's hubness
+                averages over.
+
+        Returns:
+            The number of songs embedded.
         """
         from pop_can.etl.song_embedder import SongEmbedder
 
-        return SongEmbedder(embedder=self.embedder).run()
+        return SongEmbedder(hubness_neighbours, embedder=self.embedder).run()
 
     def build_index(self, lists_or_m: int | None = None) -> None:
         """Create the pgvector HNSW index over the stored embeddings.
@@ -302,11 +346,12 @@ class VectorSearch:
         query and its rank, so later stages can rank on how the song was found.
         Singers are matched by their exact catalog name (see
         ``build_nearest_songs_query``). Preferred singers only lift their songs
-        in the ranking, so songs by other singers can still be returned. The
-        lift is not added to ``semantic_score``, which stays the raw cosine
-        similarity; it is reported as ``semantic_boost`` instead, so a
-        candidate can rank above one with a higher score. Avoided singers
-        remove their songs from the results.
+        in the ranking, so songs by other singers can still be returned. Hub
+        songs, which are close to many others, are pushed down by the hubness
+        penalty. The lift and the penalty are not added to ``semantic_score``,
+        which stays the raw cosine similarity; they are reported together as
+        ``semantic_boost`` instead, so a candidate can rank above one with a
+        higher score. Avoided singers remove their songs from the results.
 
         Args:
             query: What the songs should be about.
@@ -423,6 +468,7 @@ class VectorSearch:
                 preferred_singers,
                 preferred_boost,
                 avoided_singers,
+                hubness_penalty=self.hubness_penalty,
             )
             set_documents(span, rows, scores=[row["score"] for row in rows])
             return rows
@@ -435,6 +481,7 @@ class VectorSearch:
         preferred_boost: float | None = None,
         avoided_singers: list[str] | None = None,
         excluded_song_id: int | None = None,
+        hubness_penalty: float | None = None,
     ) -> list[dict[str, Any]]:
         """Return the nearest songs to an already-encoded query vector.
 
@@ -450,6 +497,8 @@ class VectorSearch:
                 song by a preferred singer.
             avoided_singers: Singers whose songs must not be returned.
             excluded_song_id: A song that must not be returned.
+            hubness_penalty: How much each song's stored hubness is taken off
+                its similarity when ranking.
 
         Returns:
             The rows, best match first.
@@ -461,6 +510,7 @@ class VectorSearch:
             preferred_boost,
             avoided_singers,
             excluded_song_id,
+            hubness_penalty,
         )
         with self.db as conn:
             with conn.cursor() as cur:

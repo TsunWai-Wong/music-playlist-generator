@@ -280,8 +280,11 @@ def create_song_embeddings_table() -> None:
     replacement model be built and compared before cutting over.
 
     ``source_sha`` is the digest of the exact text that was embedded, so a
-    re-run can skip songs whose lyric and description are unchanged. References
-    ``curated.songs``, so create that first (see :func:`init_db`).
+    re-run can skip songs whose lyric and description are unchanged.
+    ``hubness`` is the song's mean similarity to its nearest songs, which the
+    embed stage refreshes after it embeds; it is added to a table that already
+    exists. References ``curated.songs``, so create that first (see
+    :func:`init_db`).
     """
     with Database() as conn:
         with conn.cursor() as cur:
@@ -294,9 +297,14 @@ def create_song_embeddings_table() -> None:
                     source_sha  BYTEA NOT NULL,
                     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
                     batch_id    INTEGER,
+                    hubness     REAL,
                     PRIMARY KEY (song_id, model_name)
                 )
                 """
+            )
+            cur.execute(
+                "ALTER TABLE curated.song_embeddings "
+                "ADD COLUMN IF NOT EXISTS hubness REAL"
             )
 
 

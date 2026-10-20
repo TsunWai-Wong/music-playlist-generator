@@ -2,9 +2,9 @@
 
 One query holding every requirement is a weak search, so the request is
 searched from a few angles instead: its theme alone, the theme with its moods,
-and the theme with its scenario. ``build_query_plan`` creates those queries
-deterministically, without a model. An angle the request has no words for is
-left out rather than invented.
+the theme with its scenario, and the theme with both. ``build_query_plan``
+creates those queries deterministically, without a model. An angle the request
+has no words for is left out rather than invented.
 
 Preferred artists do not change what is searched for. Each query carries them
 so that the search can lift their songs (a boost, never a filter).
@@ -13,8 +13,8 @@ so that the search can lift their songs (a boost, never a filter).
 what they find by song id into the pool that evaluation works from. A song that
 several queries found is one candidate that keeps what each query reported, and
 the pool is cut to a configured size by a rule that does not depend on the
-order in which results arrive. ``docs/CANDIDATE_POOL_EXAMPLE.md`` walks through
-an example.
+order in which results arrive. Each kind of query counts as much as its
+configured weight. ``docs/CANDIDATE_POOL_EXAMPLE.md`` walks through an example.
 
 ``CandidateRetriever`` is what the rest of the application uses: it builds the
 searches from ``Settings``, builds the pool, and gives a song that only the
@@ -22,7 +22,7 @@ semantic search found its full lyrics as its one passage, because vector search
 cannot say which part of a song matched.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from itertools import zip_longest
 from typing import Self
 
@@ -64,8 +64,9 @@ def build_query_plan(
     """Plan the searches that retrieve candidates for a request.
 
     The queries come in this order: the theme; the theme with the moods, if the
-    request has any; the theme with the scenario, if it has one. Two queries
-    with the same words, ignoring case, are one query, and the first is kept.
+    request has any; the theme with the scenario, if it has one; the theme with
+    the moods and the scenario, if it has both. Two queries with the same
+    words, ignoring case, are one query, and the first is kept.
     The plan is then cut to ``max_queries`` from the end, so the theme query is
     always kept, and a repeated query never uses up one of the places.
 
@@ -90,6 +91,13 @@ def build_query_plan(
         angles.append(
             (QueryKind.THEME_SCENARIO, join_words(request.theme, request.scenario))
         )
+    if request.mood and request.scenario:
+        angles.append(
+            (
+                QueryKind.THEME_MOOD_SCENARIO,
+                join_words(request.theme, *request.mood, request.scenario),
+            )
+        )
 
     plan: dict[str, RetrievalQuery] = {}
     for kind, text in angles:
@@ -102,6 +110,23 @@ def build_query_plan(
             ),
         )
     return list(plan.values())[:max_queries]
+
+
+def query_weights(settings: Settings) -> dict[QueryKind, float]:
+    """Say how much each kind of query counts in the candidate pool.
+
+    Args:
+        settings: Settings that hold the weight of each kind of query.
+
+    Returns:
+        The weight of every kind of query.
+    """
+    return {
+        QueryKind.THEME: settings.query_weight_theme,
+        QueryKind.THEME_MOOD: settings.query_weight_theme_mood,
+        QueryKind.THEME_SCENARIO: settings.query_weight_theme_scenario,
+        QueryKind.THEME_MOOD_SCENARIO: settings.query_weight_theme_mood_scenario,
+    }
 
 
 def hit_score(hit: QueryHit) -> float:
@@ -146,7 +171,9 @@ def merge_passages(
 
 
 def pool_song(
-    found: Sequence[tuple[QueryKind, SongCandidate]], max_passages: int
+    found: Sequence[tuple[QueryKind, SongCandidate]],
+    max_passages: int,
+    query_weights: Mapping[QueryKind, float],
 ) -> SongCandidate:
     """Combine what the queries that found one song reported about it.
 
@@ -154,11 +181,13 @@ def pool_song(
         found: The song's candidate from each query that found it, in query
             order and with the kind of that query.
         max_passages: Most passages to keep.
+        query_weights: How much each kind of query counts.
 
     Returns:
-        A new candidate with a hit per query, the sum of their fused scores as
-        its pool score, the signals of its best hit (the earlier query wins a
-        tie) and the merged passages. The song comes from the first query that
+        A new candidate with a hit per query, the sum of their fused scores,
+        each times its query's weight, as its pool score, the signals of its
+        best hit (the earlier query wins a tie, and the weights do not count)
+        and the merged passages. The song comes from the first query that
         found it. Nothing is shared with ``found``.
     """
     hits = [
@@ -173,12 +202,15 @@ def pool_song(
             [candidate.passages for _, candidate in found], max_passages
         ),
         hits=hits,
-        pool_score=sum(hit_score(hit) for hit in hits),
+        pool_score=sum(query_weights[hit.kind] * hit_score(hit) for hit in hits),
     )
 
 
 def merge_query_results(
-    results: Sequence[QueryResult], pool_max: int, max_passages: int
+    results: Sequence[QueryResult],
+    pool_max: int,
+    max_passages: int,
+    query_weights: Mapping[QueryKind, float],
 ) -> list[SongCandidate]:
     """Merge the results of the planned queries into one capped pool.
 
@@ -193,6 +225,7 @@ def merge_query_results(
             order.
         pool_max: Most candidates to return; at least 1.
         max_passages: Most passages to keep for each song.
+        query_weights: How much each kind of query counts.
 
     Returns:
         The pooled candidates. The inputs are not changed.
@@ -212,7 +245,10 @@ def merge_query_results(
                 seen.add(song_id)
                 found_by_song.setdefault(song_id, []).append((query.kind, candidate))
 
-    pool = [pool_song(found, max_passages) for found in found_by_song.values()]
+    pool = [
+        pool_song(found, max_passages, query_weights)
+        for found in found_by_song.values()
+    ]
     pool.sort(
         key=lambda candidate: (-(candidate.pool_score or 0.0), candidate.song.song_id)
     )
@@ -259,7 +295,10 @@ def build_candidate_pool(
         for query in plan
     ]
     return merge_query_results(
-        results, settings.candidate_pool_max, settings.passage_max_count
+        results,
+        settings.candidate_pool_max,
+        settings.passage_max_count,
+        query_weights(settings),
     )
 
 
@@ -305,8 +344,10 @@ class CandidateRetriever:
         )
         searcher = HybridSearch(
             TextSearch(settings.elasticsearch_url, settings.elasticsearch_index),
-            VectorSearch(Embedder(), database),
+            VectorSearch(Embedder(), settings.vector_hubness_penalty, database),
             settings.rrf_k,
+            settings.hybrid_text_weight,
+            settings.hybrid_vector_weight,
         )
         return cls(searcher, SongRepository(database), settings)
 

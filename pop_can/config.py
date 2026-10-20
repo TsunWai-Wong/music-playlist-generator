@@ -7,6 +7,7 @@ tests and tools can construct their own without touching shared state.
 
 from enum import StrEnum
 from itertools import pairwise
+from pathlib import Path
 from typing import Annotated, Self
 
 from pydantic import Field, SecretStr, StringConstraints, model_validator
@@ -59,6 +60,8 @@ class Settings(BaseSettings):
             to its own ``PG*`` environment variables.
         elasticsearch_url: Elasticsearch base URL.
         elasticsearch_index: Name of the lyrics index.
+        evaluation_results_dir: Folder the evaluations write one results file
+            into per run.
         evaluator_model: Model name sent to the decider with each request;
             ``None`` lets the decider use its own.
         decider_url: Base URL of the Strands decider, normally a local
@@ -117,9 +120,26 @@ class Settings(BaseSettings):
         rrf_k: Constant of Reciprocal Rank Fusion, which merges the full-text
             and semantic rankings. Larger values flatten the difference between
             ranks.
+        hybrid_text_weight: How much the full-text ranking counts in that
+            fusion. Only the ratio to ``hybrid_vector_weight`` changes the
+            order of the fused ranking.
+        hybrid_vector_weight: How much the semantic ranking counts in that
+            fusion.
+        vector_hubness_penalty: How much the semantic search pushes down hub
+            songs: songs so close to many others that they come up for
+            unrelated requests. When it ranks, it subtracts this times a song's
+            hubness from the song's similarity. 0 turns it off.
+        hubness_neighbours: How many of its nearest songs a song's hubness
+            averages over.
         query_plan_max_count: Most search queries built from one playlist
             request. When the request would give more, the later ones are
             dropped and the theme query is always kept.
+        query_weight_theme: How much the theme-only query counts in the
+            candidate pool.
+        query_weight_theme_mood: The same for the theme with the moods.
+        query_weight_theme_scenario: The same for the theme with the scenario.
+        query_weight_theme_mood_scenario: The same for the theme with the moods
+            and the scenario.
         match_min_qualification: Lowest qualification, from 0 to 1 (the
             probability that the evaluator says the song is appropriate for the
             playlist), at which an evaluated song counts as a match.
@@ -168,6 +188,8 @@ class Settings(BaseSettings):
     elasticsearch_url: NonBlankStr = "http://localhost:9200"
     elasticsearch_index: NonBlankStr
 
+    evaluation_results_dir: Path
+
     evaluator_model: NonBlankStr | None = None
     decider_url: NonBlankStr = "http://127.0.0.1:8000"
     decider_api_key: SecretStr | None = None
@@ -201,8 +223,16 @@ class Settings(BaseSettings):
     semantic_preferred_artist_boost: float = Field(gt=0, allow_inf_nan=False)
 
     rrf_k: int = Field(ge=1)
+    hybrid_text_weight: float = Field(gt=0, allow_inf_nan=False)
+    hybrid_vector_weight: float = Field(gt=0, allow_inf_nan=False)
+    vector_hubness_penalty: float = Field(ge=0, allow_inf_nan=False)
+    hubness_neighbours: int = Field(ge=1)
 
     query_plan_max_count: int = Field(ge=1)
+    query_weight_theme: float = Field(gt=0, allow_inf_nan=False)
+    query_weight_theme_mood: float = Field(gt=0, allow_inf_nan=False)
+    query_weight_theme_scenario: float = Field(gt=0, allow_inf_nan=False)
+    query_weight_theme_mood_scenario: float = Field(gt=0, allow_inf_nan=False)
 
     match_min_qualification: float = Field(ge=0, le=1, allow_inf_nan=False)
     match_min_dimension: float = Field(ge=0, le=1, allow_inf_nan=False)

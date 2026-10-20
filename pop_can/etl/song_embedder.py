@@ -13,6 +13,29 @@ logger = logging.getLogger("etl.embed")
 BATCH_SIZE = 16
 
 
+# A song's hubness is its mean cosine similarity to its nearest other songs:
+# high for a hub, which sits close to many songs and so comes up for unrelated
+# requests. It depends on every other song, so it is recomputed for all of them.
+UPDATE_HUBNESS_SQL = """
+UPDATE curated.song_embeddings e
+SET hubness = h.hubness
+FROM (
+    SELECT s.song_id, avg(n.similarity) AS hubness
+    FROM curated.song_embeddings s
+    CROSS JOIN LATERAL (
+        SELECT 1 - (o.embedding <=> s.embedding) AS similarity
+        FROM curated.song_embeddings o
+        WHERE o.model_name = s.model_name AND o.song_id <> s.song_id
+        ORDER BY o.embedding <=> s.embedding
+        LIMIT %(neighbours)s
+    ) n
+    WHERE s.model_name = %(model_name)s
+    GROUP BY s.song_id
+) h
+WHERE e.song_id = h.song_id AND e.model_name = %(model_name)s
+"""
+
+
 def build_source_text(song: dict) -> str:
     """Join the fields that make up a song's embedded text.
 
@@ -31,25 +54,72 @@ def source_sha(text: str) -> bytes:
 class SongEmbedder(ETLStage):
     stage = "embed"
 
-    def __init__(self, embedder: Embedder | None = None) -> None:
+    def __init__(
+        self, hubness_neighbours: int, embedder: Embedder | None = None
+    ) -> None:
+        """Set how hubness is measured and which embedder to use.
+
+        Args:
+            hubness_neighbours: How many of its nearest songs a song's hubness
+                averages over.
+            embedder: Encodes the songs; loaded when there is work to do if
+                omitted.
+        """
         super().__init__()
+        self._hubness_neighbours = hubness_neighbours
         # Constructing an Embedder loads a multi-gigabyte ONNX graph, so it is
-        # deferred until _execute() actually finds work to do.
+        # deferred until there is work to do.
         self._embedder = embedder
 
     def _execute(self, batch_id: int) -> int:
+        """Embed the songs that need it, then refresh every song's hubness.
+
+        The hubness is refreshed even when no song needed embedding, so the
+        stored values are always those of the embeddings in the table.
+
+        Returns:
+            The number of songs embedded.
+        """
+        embedded = self._embed_pending(batch_id)
+        self._update_hubness(batch_id)
+        return embedded
+
+    def _update_hubness(self, batch_id: int) -> None:
+        """Recompute the hubness of every song embedded under this model.
+
+        Args:
+            batch_id: The batch to log the update under.
+        """
+        with self.db_connection as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    UPDATE_HUBNESS_SQL,
+                    {"neighbours": self._hubness_neighbours, "model_name": MODEL_NAME},
+                )
+                updated = cur.rowcount
+        log_event(
+            logger,
+            logging.INFO,
+            "hubness_updated",
+            batch_id=batch_id,
+            songs=updated,
+            neighbours=self._hubness_neighbours,
+        )
+
+    def _embed_pending(self, batch_id: int) -> int:
         """Embed every song whose text has no current vector, and store it.
 
         Incremental on two axes: songs already embedded under this model are
         skipped, and a song whose ``source_sha`` still matches is left alone
         even if the row was re-upserted by the transform stage. Songs with no
         description and no lyric have nothing to embed and are skipped.
-        Returns the number of songs embedded. (The surrounding batch lifecycle
-        lives in :meth:`ETLStage.run`.)
+        Returns the number of songs embedded.
         """
         pending = self._get_unembedded_songs()
         if not pending:
-            log_event(logger, logging.INFO, "embed_skipped", batch_id=batch_id, pending=0)
+            log_event(
+                logger, logging.INFO, "embed_skipped", batch_id=batch_id, pending=0
+            )
             return 0
 
         embedder = self._embedder or Embedder()

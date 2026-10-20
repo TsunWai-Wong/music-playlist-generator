@@ -1,0 +1,27 @@
+{
+  "created": "2026-10-20",
+  "rows": 100,
+  "requests_per_row": 3,
+  "pairs": 300,
+  "fields": [
+    "song_id",
+    "title",
+    "requests",
+    "labels"
+  ],
+  "songs": "random.Random(42).sample(sorted song ids of ground_truth.jsonl, 100)",
+  "requests": {
+    "positive": "the song's own row in ground_truth.jsonl",
+    "hard_negative": "the positive with exactly one dimension replaced by a conflicting one; songs rotate through mood/scenario/theme: {'mood': 40, 'scenario': 30, 'theme': 30}",
+    "easy_negative": "the real request of another row, chosen as the least similar to the song by cosine of the theme query embedding to the song embedding, each request used once; two replaced by hand (1162 -> request of song 1845, 2459 -> request of song 3268) because they could partly fit"
+  },
+  "labels": {
+    "include": "would the song belong on a playlist for this request",
+    "theme/mood/scenario": "does the song fit that part of the request; null = not labelled",
+    "provenance": "constructed, not audited by a person. positives and hard negatives were written by Claude from the lyric; check every pair where the evaluator disagrees, plus a random 10% of agreements"
+  },
+  "not_covered": [
+    "graded 0-4 levels (needed to calibrate the match limits)",
+    "qualification (no unsafe songs in this set)"
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "created": "2026-10-20",
+  "rows": 500,
+  "fields": [
+    "song_id",
+    "title",
+    "artist",
+    "theme",
+    "mood",
+    "scenario"
+  ],
+  "catalog": {
+    "songs": 3549,
+    "lyrics_fingerprint": "55eaebd46945077f"
+  },
+  "sampling": {
+    "pool": "songs with a lyric of at least 100 characters and no other song with the same lyric",
+    "approved_hand_written_rows": [
+      3505,
+      457,
+      103,
+      3039,
+      1127,
+      1004,
+      915,
+      572,
+      3018,
+      420
+    ],
+    "random_sample": {
+      "seed": 42,
+      "size": 490,
+      "draw": "random.Random(42).choice(ids) discarded, then random.Random(42).sample(rest, 490)"
+    },
+    "dropped_near_duplicate_lyrics": [
+      264,
+      304,
+      326,
+      477,
+      1099,
+      1252,
+      1796,
+      1894,
+      3446,
+      3548
+    ],
+    "near_duplicate_rule": "4-gram Jaccard of the first 400 characters >= 0.5 with any other song",
+    "replacements": {
+      "seed": 43,
+      "song_ids": [
+        182,
+        1403,
+        718,
+        2236,
+        1805,
+        3269,
+        3394,
+        483,
+        2190,
+        2910
+      ]
+    }
+  },
+  "notes": "theme, mood and scenario were written by Claude from the first ~300 characters of each lyric. mood is the listener's mood. artist is every singer, joined by ', '. In the CSV, mood items are joined by '|'."
+}
