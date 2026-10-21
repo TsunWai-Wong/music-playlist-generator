@@ -68,6 +68,8 @@ def make_settings(**overrides: object) -> Settings:
         "candidate_pool_min": 1,
         "candidate_pool_max": 5,
         "query_plan_max_count": 3,
+        "query_plan_count_at_min_variability": 1,
+        "query_plan_count_at_max_variability": 1,
         "query_weight_theme": 1.0,
         "query_weight_theme_mood": 1.0,
         "query_weight_theme_scenario": 1.0,

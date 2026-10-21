@@ -15,10 +15,11 @@ wanted and avoided) are reported in plain language. Malformed input, such as
 text where a number belongs, keeps Pydantic's standard message.
 
 The rest of the module holds what the workflow stages pass to each other after
-the request: ``RetrievalQuery`` (query planning), ``SongCandidate``
-(retrieval), ``EvaluatedCandidate`` (evaluation), ``PlaylistTrack``,
-``PlaylistDraft`` and ``FinalPlaylist`` (composition), and ``ValidationResult``
-(checking). They carry
+the request: ``PlanningResult`` and ``QueryPlan`` (the guardrail's decision and
+the rewritten searches), ``RetrievalQuery`` (query planning),
+``SongCandidate`` (retrieval), ``EvaluatedCandidate`` (evaluation),
+``PlaylistTrack``, ``PlaylistDraft`` and ``FinalPlaylist`` (composition), and
+``ValidationResult`` (checking). They carry
 no configurable limits, so they are built and loaded like any Pydantic model.
 They also do not enforce the playlist rules (count, unique songs, avoided
 artists): those are checked later and reported as ``ValidationIssue``s, which
@@ -380,6 +381,13 @@ class SimilarSongsStatus(StrEnum):
     SEED_NOT_EMBEDDED = "seed_not_embedded"
 
 
+class PlanningAction(StrEnum):
+    """Whether a validated request may proceed to query rewriting."""
+
+    ALLOW = "allow"
+    REJECT = "reject"
+
+
 class StrictModel(BaseModel):
     """Base for the workflow's data models.
 
@@ -388,6 +396,54 @@ class StrictModel(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class QueryPlan(StrictModel):
+    """Validated rewritten searches for one allowed playlist request.
+
+    Attributes:
+        queries: The search texts, in the order they are run. At least one.
+        fallback_used: Whether the queries come from the deterministic builder
+            because the rewriter was unavailable or its answer was invalid.
+    """
+
+    queries: list[NonBlankStr] = Field(min_length=1)
+    fallback_used: bool = False
+
+    @property
+    def query_ids(self) -> list[str]:
+        """Identify each query by its position: ``q1``, ``q2``, and so on."""
+        return [f"q{position}" for position in range(1, len(self.queries) + 1)]
+
+
+class PlanningResult(StrictModel):
+    """The guardrail action and an allowed request's query plan.
+
+    Attributes:
+        action: Whether the request may proceed.
+        query_plan: The searches to run. Present exactly when the action is
+            ``allow``.
+    """
+
+    action: PlanningAction
+    query_plan: QueryPlan | None = None
+
+    @model_validator(mode="after")
+    def check_plan_matches_action(self) -> Self:
+        """Require a plan for an allowed request and none for a rejected one.
+
+        Returns:
+            The validated result.
+
+        Raises:
+            ValueError: If an allowed result has no plan, or a rejected result
+                has one.
+        """
+        if self.action is PlanningAction.ALLOW and self.query_plan is None:
+            raise ValueError("An allowed request needs a query plan")
+        if self.action is PlanningAction.REJECT and self.query_plan is not None:
+            raise ValueError("A rejected request has no query plan")
+        return self
 
 
 class RetrievalQuery(StrictModel):

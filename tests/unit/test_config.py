@@ -83,6 +83,7 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.evaluator_max_consecutive_failures == 3
     assert settings.evaluator_max_workers == 4
     assert settings.composer_model is None
+    assert settings.query_rewriter_model is None
     assert settings.gemini_api_key is None
     assert settings.candidate_pool_min == 30
     assert settings.candidate_pool_max == 100
@@ -111,7 +112,12 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.embedding_batch_size == 16
     assert settings.embedding_max_attempts == 5
     assert settings.embedding_retry_wait_seconds == 60
-    assert settings.query_plan_max_count == 4
+    assert settings.query_plan_max_count == 6
+    assert settings.query_plan_count_at_min_variability == 2
+    assert settings.query_plan_count_at_max_variability == 6
+    assert settings.query_plan_text_max_length == 100
+    assert settings.query_rewriter_timeout_seconds == 30
+    assert settings.query_guard_allow_threshold == 0.5
     assert settings.query_weight_theme == 0.5
     assert settings.query_weight_theme_mood == 1.0
     assert settings.query_weight_theme_scenario == 1.0
@@ -152,6 +158,12 @@ def test_defaults_load_from_an_empty_environment() -> None:
         ),
         ("EVALUATOR_MAX_WORKERS", "1", "evaluator_max_workers", 1),
         ("COMPOSER_MODEL", "compose-model", "composer_model", "compose-model"),
+        (
+            "QUERY_REWRITER_MODEL",
+            "rewriter-model",
+            "query_rewriter_model",
+            "rewriter-model",
+        ),
         ("CANDIDATE_POOL_MIN", "10", "candidate_pool_min", 10),
         ("CANDIDATE_POOL_MAX", "60", "candidate_pool_max", 60),
         ("REVISION_LIMIT", "0", "revision_limit", 0),
@@ -193,7 +205,29 @@ def test_defaults_load_from_an_empty_environment() -> None:
         ("EMBEDDING_BATCH_SIZE", "4", "embedding_batch_size", 4),
         ("EMBEDDING_MAX_ATTEMPTS", "1", "embedding_max_attempts", 1),
         ("EMBEDDING_RETRY_WAIT_SECONDS", "0.5", "embedding_retry_wait_seconds", 0.5),
-        ("QUERY_PLAN_MAX_COUNT", "2", "query_plan_max_count", 2),
+        ("QUERY_PLAN_MAX_COUNT", "8", "query_plan_max_count", 8),
+        (
+            "QUERY_PLAN_COUNT_AT_MIN_VARIABILITY",
+            "1",
+            "query_plan_count_at_min_variability",
+            1,
+        ),
+        (
+            "QUERY_PLAN_COUNT_AT_MAX_VARIABILITY",
+            "4",
+            "query_plan_count_at_max_variability",
+            4,
+        ),
+        ("QUERY_PLAN_TEXT_MAX_LENGTH", "60", "query_plan_text_max_length", 60),
+        (
+            "QUERY_REWRITER_TIMEOUT_SECONDS",
+            "10",
+            "query_rewriter_timeout_seconds",
+            10.0,
+        ),
+        ("QUERY_GUARD_ALLOW_THRESHOLD", "0.8", "query_guard_allow_threshold", 0.8),
+        ("QUERY_GUARD_ALLOW_THRESHOLD", "0", "query_guard_allow_threshold", 0.0),
+        ("QUERY_GUARD_ALLOW_THRESHOLD", "1", "query_guard_allow_threshold", 1.0),
         ("QUERY_WEIGHT_THEME", "0.7", "query_weight_theme", 0.7),
         ("QUERY_WEIGHT_THEME_MOOD", "1.5", "query_weight_theme_mood", 1.5),
         ("QUERY_WEIGHT_THEME_SCENARIO", "2", "query_weight_theme_scenario", 2.0),
@@ -379,6 +413,37 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
             "query_weight_theme_mood_scenario",
         ),
         ({"QUERY_PLAN_MAX_COUNT": "0"}, "query_plan_max_count"),
+        (
+            {"QUERY_PLAN_COUNT_AT_MIN_VARIABILITY": "0"},
+            "query_plan_count_at_min_variability",
+        ),
+        (
+            {"QUERY_PLAN_COUNT_AT_MAX_VARIABILITY": "0"},
+            "query_plan_count_at_max_variability",
+        ),
+        (
+            {
+                "QUERY_PLAN_COUNT_AT_MIN_VARIABILITY": "4",
+                "QUERY_PLAN_COUNT_AT_MAX_VARIABILITY": "3",
+            },
+            "QUERY_PLAN_COUNT_AT_MIN_VARIABILITY must not be greater than "
+            "QUERY_PLAN_COUNT_AT_MAX_VARIABILITY",
+        ),
+        (
+            {"QUERY_PLAN_MAX_COUNT": "5"},
+            "QUERY_PLAN_COUNT_AT_MAX_VARIABILITY must not be greater than "
+            "QUERY_PLAN_MAX_COUNT",
+        ),
+        ({"QUERY_PLAN_TEXT_MAX_LENGTH": "0"}, "query_plan_text_max_length"),
+        ({"QUERY_REWRITER_MODEL": "  "}, "query_rewriter_model"),
+        ({"QUERY_REWRITER_TIMEOUT_SECONDS": "0"}, "query_rewriter_timeout_seconds"),
+        (
+            {"QUERY_REWRITER_TIMEOUT_SECONDS": "nan"},
+            "query_rewriter_timeout_seconds",
+        ),
+        ({"QUERY_GUARD_ALLOW_THRESHOLD": "1.1"}, "query_guard_allow_threshold"),
+        ({"QUERY_GUARD_ALLOW_THRESHOLD": "-0.1"}, "query_guard_allow_threshold"),
+        ({"QUERY_GUARD_ALLOW_THRESHOLD": "nan"}, "query_guard_allow_threshold"),
         ({"MATCH_MIN_QUALIFICATION": "1.1"}, "match_min_qualification"),
         ({"MATCH_MIN_QUALIFICATION": "-0.1"}, "match_min_qualification"),
         ({"MATCH_MIN_QUALIFICATION": "nan"}, "match_min_qualification"),
@@ -697,6 +762,11 @@ def test_missing_config_toml_names_every_setting_it_supplies(
             "REQUEST_SONG_COUNT_MIN must not be greater than REQUEST_SONG_COUNT_MAX",
         ),
         ({"request_text_max_length": 0}, "request_text_max_length"),
+        (
+            {"query_plan_count_at_max_variability": 7},
+            "QUERY_PLAN_COUNT_AT_MAX_VARIABILITY must not be greater than "
+            "QUERY_PLAN_MAX_COUNT",
+        ),
         ({"embedding_dimensions": 127}, "embedding_dimensions"),
         ({"embedding_dimensions": 3073}, "embedding_dimensions"),
         ({"embedding_batch_size": 0}, "embedding_batch_size"),

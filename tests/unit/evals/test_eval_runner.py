@@ -72,6 +72,7 @@ def make_settings() -> Settings:
     return Settings(
         _env_file=None,
         query_plan_max_count=4,
+        query_plan_count_at_max_variability=4,
         hybrid_text_weight=1.0,
         match_min_qualification=0.5,
         match_min_dimension=0.4,

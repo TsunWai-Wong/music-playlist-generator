@@ -19,10 +19,13 @@ from pop_can.playlist.models import (
     IssueCode,
     LyricPassage,
     PassageSource,
+    PlanningAction,
+    PlanningResult,
     PlaylistDraft,
     PlaylistTrack,
     QueryHit,
     QueryKind,
+    QueryPlan,
     RetrievalSignals,
     SongCandidate,
     SongSummary,
@@ -510,3 +513,80 @@ def test_unknown_passage_source_and_issue_code_are_rejected() -> None:
         )
     with pytest.raises(ValidationError):
         ValidationIssue.model_validate({"code": "bogus", "message": "x"})
+
+
+def test_planning_action_is_only_allow_or_reject() -> None:
+    """A third action would need a decision about what the workflow does."""
+    assert {action.value for action in PlanningAction} == {"allow", "reject"}
+
+
+def test_query_plan_identifies_queries_by_position() -> None:
+    """Ids come from the list order, so a model never has to write them."""
+    plan = QueryPlan(queries=["starting over", "a new beginning", "sunrise"])
+
+    assert plan.query_ids == ["q1", "q2", "q3"]
+    assert plan.fallback_used is False
+
+
+def test_query_plan_strips_whitespace_around_queries() -> None:
+    """Queries are kept as text with no padding."""
+    plan = QueryPlan(queries=["  starting over\n"])
+
+    assert plan.queries == ["starting over"]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"queries": []},
+        {"queries": ["starting over", "   "]},
+        {"queries": ["starting over"], "category": "theme"},
+        {"queries": ["starting over"], "fallback_used": "sometimes"},
+    ],
+    ids=["no-queries", "blank-query", "extra-field", "not-a-bool"],
+)
+def test_invalid_query_plans_are_rejected(data: dict[str, object]) -> None:
+    """An empty plan, a blank query and an unknown field are all errors."""
+    with pytest.raises(ValidationError):
+        QueryPlan.model_validate(data)
+
+
+def test_allowed_result_carries_its_query_plan() -> None:
+    """An allowed request proceeds with a plan, which survives a JSON round trip."""
+    plan = QueryPlan(queries=["starting over", "a new beginning"], fallback_used=True)
+    result = PlanningResult(action=PlanningAction.ALLOW, query_plan=plan)
+
+    assert PlanningResult.model_validate_json(result.model_dump_json()) == result
+    assert result.query_plan == plan
+
+
+def test_allowed_result_without_a_plan_is_rejected() -> None:
+    """Allowing a request but giving retrieval nothing to search is an error."""
+    with pytest.raises(ValidationError, match="needs a query plan"):
+        PlanningResult(action=PlanningAction.ALLOW)
+
+
+def test_rejected_result_with_a_plan_is_rejected() -> None:
+    """A rejected request must never reach retrieval, so it carries no plan."""
+    with pytest.raises(ValidationError, match="has no query plan"):
+        PlanningResult(
+            action=PlanningAction.REJECT,
+            query_plan=QueryPlan(queries=["starting over"]),
+        )
+
+
+def test_rejected_result_has_no_plan() -> None:
+    """A rejection is just the action."""
+    result = PlanningResult(action=PlanningAction.REJECT)
+
+    assert result.query_plan is None
+
+
+def test_planning_result_rejects_unknown_fields_and_actions() -> None:
+    """Only allow and reject exist, and the result has only its own fields."""
+    with pytest.raises(ValidationError):
+        PlanningResult.model_validate({"action": "clarify"})
+    with pytest.raises(ValidationError) as excinfo:
+        PlanningResult.model_validate({"action": "reject", "reason": "policy"})
+
+    assert excinfo.value.errors()[0]["type"] == "extra_forbidden"

@@ -126,10 +126,31 @@ embedding_batch_size = 16
 embedding_max_attempts = 5
 embedding_retry_wait_seconds = 60
 
-# Most search queries built from one playlist request: the theme alone, with the
-# mood, with the scenario, and with both. A request without a mood or a scenario
-# has fewer.
-query_plan_max_count = 4
+# Most search queries in one plan, whoever writes them. The deterministic
+# builder makes at most four (the theme alone, with the moods, with the scenario,
+# and with both; a request without a mood or a scenario has fewer) and drops the
+# later ones above this number.
+query_plan_max_count = 6
+
+# How many queries the rewriter must return: the first for a request with the
+# lowest variability, the second for the highest, and in proportion in between.
+# The count never falls as variability rises and never exceeds
+# query_plan_max_count. A rewritten query is at most query_plan_text_max_length
+# characters. Starting values, not calibrated: recheck them with the rewriting
+# evaluation.
+query_plan_count_at_min_variability = 2
+query_plan_count_at_max_variability = 6
+query_plan_text_max_length = 100
+
+# Longest to wait for the rewriter to answer. There is no retry: a failed or
+# invalid rewrite falls back to the deterministic queries. Starting value, not
+# measured.
+query_rewriter_timeout_seconds = 30
+
+# The request guardrail asks the decider how likely it is that a request may
+# proceed. A request is allowed when that probability is at least this value.
+# Starting value, not calibrated: choose it with the guardrail evaluation.
+query_guard_allow_threshold = 0.5
 
 # How much each kind of query counts in the candidate pool: a song's pool score
 # is the sum, over the queries that found it, of the query's weight times the

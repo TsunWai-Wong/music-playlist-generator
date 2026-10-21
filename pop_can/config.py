@@ -161,9 +161,24 @@ class Settings(BaseSettings):
             rate limited, counting the first; 1 never asks again.
         embedding_retry_wait_seconds: Wait before asking again after a rate
             limit that names no wait of its own, in seconds.
-        query_plan_max_count: Most search queries built from one playlist
-            request. When the request would give more, the later ones are
-            dropped and the theme query is always kept.
+        query_plan_max_count: Most search queries in one plan, whoever writes
+            them. When the deterministic builder would give more, the later
+            ones are dropped and the theme query is always kept.
+        query_plan_count_at_min_variability: How many queries the rewriter must
+            return for a request with the lowest variability. At least 1 and at
+            most ``query_plan_count_at_max_variability``.
+        query_plan_count_at_max_variability: The same for a request with the
+            highest variability. A request between the two extremes gets a
+            count in proportion to where its variability lies in the request
+            variability range. At most ``query_plan_max_count``.
+        query_plan_text_max_length: Longest rewritten query, in characters.
+        query_rewriter_model: Model that rewrites a request into search
+            queries; ``None`` lets the provider use its own default.
+        query_rewriter_timeout_seconds: Longest to wait for the rewriter's
+            answer, in seconds.
+        query_guard_allow_threshold: Lowest probability, from 0 to 1, that the
+            decider says a request may proceed, at which the request is
+            allowed. A lower probability rejects it.
         query_weight_theme: How much the theme-only query counts in the
             candidate pool.
         query_weight_theme_mood: The same for the theme with the moods.
@@ -226,6 +241,7 @@ class Settings(BaseSettings):
     decider_api_key: SecretStr | None = None
     decider_gateway_id: NonBlankStr | None = None
     composer_model: NonBlankStr | None = None
+    query_rewriter_model: NonBlankStr | None = None
     gemini_api_key: SecretStr | None = None
     embedding_model: NonBlankStr | None = None
 
@@ -268,6 +284,11 @@ class Settings(BaseSettings):
     embedding_retry_wait_seconds: float = Field(gt=0, allow_inf_nan=False)
 
     query_plan_max_count: int = Field(ge=1)
+    query_plan_count_at_min_variability: int = Field(ge=1)
+    query_plan_count_at_max_variability: int = Field(ge=1)
+    query_plan_text_max_length: int = Field(ge=1)
+    query_rewriter_timeout_seconds: float = Field(gt=0, allow_inf_nan=False)
+    query_guard_allow_threshold: float = Field(ge=0, le=1, allow_inf_nan=False)
     query_weight_theme: float = Field(gt=0, allow_inf_nan=False)
     query_weight_theme_mood: float = Field(gt=0, allow_inf_nan=False)
     query_weight_theme_scenario: float = Field(gt=0, allow_inf_nan=False)
@@ -368,6 +389,40 @@ class Settings(BaseSettings):
             )
         if problems:
             raise ValueError("Invalid revision standard: " + "; ".join(problems))
+        return self
+
+    @model_validator(mode="after")
+    def check_query_plan_counts(self) -> Self:
+        """Reject query counts that contradict each other.
+
+        Every problem is collected into a single error that names the
+        environment variables involved. The rules are: the count at the lowest
+        variability is at most the count at the highest, so the count never
+        falls as variability rises, and the count at the highest variability is
+        at most the largest plan.
+
+        Returns:
+            The validated settings.
+
+        Raises:
+            ValueError: If any rule is broken.
+        """
+        problems: list[str] = []
+        if (
+            self.query_plan_count_at_min_variability
+            > self.query_plan_count_at_max_variability
+        ):
+            problems.append(
+                "QUERY_PLAN_COUNT_AT_MIN_VARIABILITY must not be greater than "
+                "QUERY_PLAN_COUNT_AT_MAX_VARIABILITY"
+            )
+        if self.query_plan_count_at_max_variability > self.query_plan_max_count:
+            problems.append(
+                "QUERY_PLAN_COUNT_AT_MAX_VARIABILITY must not be greater than "
+                "QUERY_PLAN_MAX_COUNT"
+            )
+        if problems:
+            raise ValueError("Invalid query plan counts: " + "; ".join(problems))
         return self
 
     @model_validator(mode="after")

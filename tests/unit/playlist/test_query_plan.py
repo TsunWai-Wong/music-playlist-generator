@@ -289,12 +289,12 @@ def test_plan_is_non_empty_distinct_and_repeatable(
 
 
 def test_cap_comes_from_the_settings(settings: Settings) -> None:
-    """The configured cap fits the plan the scope example needs."""
+    """The configured cap does not cut the plan the scope example needs."""
     plan = build_query_plan(
         scope_example(settings), max_queries=settings.query_plan_max_count
     )
 
-    assert len(plan) == settings.query_plan_max_count == 4
+    assert len(plan) == 4 <= settings.query_plan_max_count
 
 
 def test_the_full_request_needs_both_a_mood_and_a_scenario(
