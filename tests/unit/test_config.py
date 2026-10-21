@@ -81,6 +81,7 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.evaluator_backoff_seconds == 5.0
     assert settings.evaluator_candidates_per_song == 1.5
     assert settings.evaluator_max_consecutive_failures == 3
+    assert settings.evaluator_max_workers == 4
     assert settings.composer_model is None
     assert settings.gemini_api_key is None
     assert settings.candidate_pool_min == 30
@@ -105,6 +106,11 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.hybrid_vector_weight == 1.5
     assert settings.vector_hubness_penalty == 0.25
     assert settings.hubness_neighbours == 10
+    assert settings.embedding_model is None
+    assert settings.embedding_dimensions == 768
+    assert settings.embedding_batch_size == 16
+    assert settings.embedding_max_attempts == 5
+    assert settings.embedding_retry_wait_seconds == 60
     assert settings.query_plan_max_count == 4
     assert settings.query_weight_theme == 0.5
     assert settings.query_weight_theme_mood == 1.0
@@ -144,6 +150,7 @@ def test_defaults_load_from_an_empty_environment() -> None:
             "evaluator_max_consecutive_failures",
             1,
         ),
+        ("EVALUATOR_MAX_WORKERS", "1", "evaluator_max_workers", 1),
         ("COMPOSER_MODEL", "compose-model", "composer_model", "compose-model"),
         ("CANDIDATE_POOL_MIN", "10", "candidate_pool_min", 10),
         ("CANDIDATE_POOL_MAX", "60", "candidate_pool_max", 60),
@@ -181,6 +188,11 @@ def test_defaults_load_from_an_empty_environment() -> None:
         ("HYBRID_VECTOR_WEIGHT", "2", "hybrid_vector_weight", 2.0),
         ("VECTOR_HUBNESS_PENALTY", "0.1", "vector_hubness_penalty", 0.1),
         ("HUBNESS_NEIGHBOURS", "5", "hubness_neighbours", 5),
+        ("EMBEDDING_MODEL", "embed-model", "embedding_model", "embed-model"),
+        ("EMBEDDING_DIMENSIONS", "1536", "embedding_dimensions", 1536),
+        ("EMBEDDING_BATCH_SIZE", "4", "embedding_batch_size", 4),
+        ("EMBEDDING_MAX_ATTEMPTS", "1", "embedding_max_attempts", 1),
+        ("EMBEDDING_RETRY_WAIT_SECONDS", "0.5", "embedding_retry_wait_seconds", 0.5),
         ("QUERY_PLAN_MAX_COUNT", "2", "query_plan_max_count", 2),
         ("QUERY_WEIGHT_THEME", "0.7", "query_weight_theme", 0.7),
         ("QUERY_WEIGHT_THEME_MOOD", "1.5", "query_weight_theme_mood", 1.5),
@@ -426,6 +438,7 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
             {"EVALUATOR_MAX_CONSECUTIVE_FAILURES": "0"},
             "evaluator_max_consecutive_failures",
         ),
+        ({"EVALUATOR_MAX_WORKERS": "0"}, "evaluator_max_workers"),
         ({"DECIDER_URL": "  "}, "decider_url"),
         ({"DECIDER_API": "openai"}, "decider_api"),
     ],
@@ -684,6 +697,11 @@ def test_missing_config_toml_names_every_setting_it_supplies(
             "REQUEST_SONG_COUNT_MIN must not be greater than REQUEST_SONG_COUNT_MAX",
         ),
         ({"request_text_max_length": 0}, "request_text_max_length"),
+        ({"embedding_dimensions": 127}, "embedding_dimensions"),
+        ({"embedding_dimensions": 3073}, "embedding_dimensions"),
+        ({"embedding_batch_size": 0}, "embedding_batch_size"),
+        ({"embedding_max_attempts": 0}, "embedding_max_attempts"),
+        ({"embedding_retry_wait_seconds": 0}, "embedding_retry_wait_seconds"),
         ({"revision_limit": 2}, "revision_limit"),
         ({"elasticsearch_index": "  "}, "elasticsearch_index"),
         ({"form_variability_levels": []}, "form_variability_levels"),

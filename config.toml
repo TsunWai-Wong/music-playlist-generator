@@ -56,6 +56,13 @@ evaluator_candidates_per_song = 1.5
 # decider that is down or hung does not hold the request for the whole pool.
 evaluator_max_consecutive_failures = 3
 
+# How many candidates are asked about at once while a request is evaluated. A
+# hosted decider answers in parallel; a local one gained nothing from it, so set
+# EVALUATOR_MAX_WORKERS=1 in .env there. Starting value, not tuned: the hosted
+# decider's rate limits are not documented, so lower it if rate_limited events
+# appear in traces.
+evaluator_max_workers = 4
+
 # What a playlist request may ask for.
 request_song_count_min = 1
 request_song_count_max = 50
@@ -106,6 +113,18 @@ hybrid_vector_weight = 1.5
 # changes little; together with the weights below it adds about 3 points.
 vector_hubness_penalty = 0.25
 hubness_neighbours = 10
+
+# Embedding with the Gemini API (the model is EMBEDDING_MODEL in .env, the key
+# GEMINI_API_KEY). embedding_dimensions is the length of each vector, from 128 to
+# 3072; 768 matches the vector column in the database. A request embeds
+# embedding_batch_size texts. When the API says the quota is used up, it is asked
+# again after the wait it names, or after embedding_retry_wait_seconds if it
+# names none, up to embedding_max_attempts times in a row. The free tier's limits
+# are not published: the batch size is a starting value, not tuned.
+embedding_dimensions = 768
+embedding_batch_size = 16
+embedding_max_attempts = 5
+embedding_retry_wait_seconds = 60
 
 # Most search queries built from one playlist request: the theme alone, with the
 # mood, with the scenario, and with both. A request without a mood or a scenario
