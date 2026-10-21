@@ -82,9 +82,6 @@ def check_pool_shape(pool: list[SongCandidate], settings: Settings) -> None:
     assert len(set(song_ids)) == len(song_ids)
     assert 0 < len(pool) <= settings.candidate_pool_max
 
-    order = [(-(c.pool_score or 0.0), c.song.song_id) for c in pool]
-    assert order == sorted(order)
-
     for candidate in pool:
         assert candidate.hits
         assert candidate.pool_score == pytest.approx(
@@ -113,6 +110,14 @@ def test_full_request_gives_a_bounded_pool_with_component_scores(
         c.signals.text_score is not None and c.signals.semantic_score is not None
         for c in pool
     )
+
+
+def test_every_query_has_songs_in_the_pool(retriever: CandidateRetriever) -> None:
+    pool = retrieve(retriever, **FULL_REQUEST)
+
+    found_by = {hit.query_id for candidate in pool for hit in candidate.hits}
+
+    assert found_by == {"q1", "q2", "q3", "q4"}
 
 
 def test_semantic_only_songs_carry_their_lyrics(retriever: CandidateRetriever) -> None:

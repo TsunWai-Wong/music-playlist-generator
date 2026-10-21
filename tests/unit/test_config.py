@@ -118,10 +118,6 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.query_plan_text_max_length == 100
     assert settings.query_rewriter_timeout_seconds == 30
     assert settings.query_guard_allow_threshold == 0.5
-    assert settings.query_weight_theme == 0.5
-    assert settings.query_weight_theme_mood == 1.0
-    assert settings.query_weight_theme_scenario == 1.0
-    assert settings.query_weight_theme_mood_scenario == 1.0
     assert settings.match_min_qualification == 0.5
     assert settings.match_min_dimension == 0.4
     assert settings.ranking_weight_theme_at_min_variability == 0.6
@@ -228,15 +224,6 @@ def test_defaults_load_from_an_empty_environment() -> None:
         ("QUERY_GUARD_ALLOW_THRESHOLD", "0.8", "query_guard_allow_threshold", 0.8),
         ("QUERY_GUARD_ALLOW_THRESHOLD", "0", "query_guard_allow_threshold", 0.0),
         ("QUERY_GUARD_ALLOW_THRESHOLD", "1", "query_guard_allow_threshold", 1.0),
-        ("QUERY_WEIGHT_THEME", "0.7", "query_weight_theme", 0.7),
-        ("QUERY_WEIGHT_THEME_MOOD", "1.5", "query_weight_theme_mood", 1.5),
-        ("QUERY_WEIGHT_THEME_SCENARIO", "2", "query_weight_theme_scenario", 2.0),
-        (
-            "QUERY_WEIGHT_THEME_MOOD_SCENARIO",
-            "0.3",
-            "query_weight_theme_mood_scenario",
-            0.3,
-        ),
         ("MATCH_MIN_QUALIFICATION", "0.7", "match_min_qualification", 0.7),
         ("MATCH_MIN_DIMENSION", "0.5", "match_min_dimension", 0.5),
         (
@@ -407,11 +394,6 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
         ({"VECTOR_HUBNESS_PENALTY": "-0.1"}, "vector_hubness_penalty"),
         ({"VECTOR_HUBNESS_PENALTY": "nan"}, "vector_hubness_penalty"),
         ({"HUBNESS_NEIGHBOURS": "0"}, "hubness_neighbours"),
-        ({"QUERY_WEIGHT_THEME": "0"}, "query_weight_theme"),
-        (
-            {"QUERY_WEIGHT_THEME_MOOD_SCENARIO": "-1"},
-            "query_weight_theme_mood_scenario",
-        ),
         ({"QUERY_PLAN_MAX_COUNT": "0"}, "query_plan_max_count"),
         (
             {"QUERY_PLAN_COUNT_AT_MIN_VARIABILITY": "0"},

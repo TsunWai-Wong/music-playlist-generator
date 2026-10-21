@@ -28,6 +28,7 @@ from pop_can.playlist.models import (
     EvaluatedCandidate,
     PlaylistDraft,
     PlaylistRequest,
+    QueryPlan,
     SongCandidate,
     StrictModel,
 )
@@ -106,11 +107,15 @@ class WorkflowState(StrictModel):
 class Retriever(Protocol):
     """What ``RetrieveStage`` needs: the candidate pool for a request."""
 
-    def retrieve(self, request: PlaylistRequest) -> list[SongCandidate]:
+    def retrieve(
+        self, request: PlaylistRequest, plan: QueryPlan | None = None
+    ) -> list[SongCandidate]:
         """Retrieve the candidate pool for a request.
 
         Args:
             request: The playlist request.
+            plan: The search texts to run; without one the retriever builds the
+                deterministic fallback plan.
 
         Returns:
             The candidates, best first.

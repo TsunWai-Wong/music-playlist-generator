@@ -3,10 +3,10 @@
 Two evaluations read the ground-truth files in ``pop_can/evals/data``:
 
 * ``evaluate_search`` runs each row's request through the text and vector
-  search, once for every query of the production query plan (the theme alone,
-  with the moods, with the scenario and with both), and reports Hit Rate@K and
-  MRR@K for finding the row's song. The hybrid search is fused
-  from the same results at every pairing of the ``--rrf-k`` and
+  search, once for every query of the deterministic fallback plan (``q1`` the
+  theme alone, ``q2`` with the moods, ``q3`` with the scenario and ``q4`` with
+  both), and reports Hit Rate@K and MRR@K for finding the row's song. The hybrid
+  search is fused from the same results at every pairing of the ``--rrf-k`` and
   ``--vector-weight`` levels you give, so the report shows what each level
   changes. Every search is also scored on the merged pool: the results of the
   four queries merged the way the playlist workflow merges them.
@@ -54,9 +54,9 @@ from pop_can.playlist.models import (
 )
 from pop_can.playlist.retrieval import (
     CandidateRetriever,
-    build_query_plan,
+    build_fallback_plan,
     merge_query_results,
-    query_weights,
+    retrieval_queries,
 )
 from pop_can.search.hybrid_search import fuse_rankings
 
@@ -536,9 +536,9 @@ class Evalutator:
         ``rrf_k_values`` and ``vector_weights``, with the configured text
         weight, so the levels differ only in how the rankings are fused. The
         smaller K values are cut from the same rankings. After the scores for
-        each kind of query come those of the ``merged_pool``: for each case,
-        the results of its queries merged by ``merge_query_results`` with the
-        configured query weights, as the playlist workflow merges them. Each
+        each query (``q1``, ``q2``, ... by position in the plan) come those of
+        the ``merged_pool``: for each case, the results of its queries merged
+        by ``merge_query_results``, as the playlist workflow merges them. Each
         query's results are first cut to ``candidate_pool_max``, as a hybrid
         search cuts them. The text and vector searches alone are merged the
         same way, each ranking scored with the configured ``rrf_k``.
@@ -569,15 +569,14 @@ class Evalutator:
             raise ValueError("Every vector weight must be above 0.")
 
         fusers = self._fusers(rrf_k_values, vector_weights)
-        kind_weights = query_weights(self.settings)
         lines: dict[str, dict[str, list[list[int]]]] = {}
         for found in self._conduct_search(cases, depth):
             song_id = found[0][1].song_id
             for method, fuser in fusers.items():
                 fused = [(query, fuser(outcome)[:depth]) for query, outcome in found]
-                rankings = {query.kind.value: ranked for query, ranked in fused}
+                rankings = {query.query_id: ranked for query, ranked in fused}
                 rankings["merged_pool"] = merge_query_results(
-                    fused, depth, self.settings.passage_max_count, kind_weights
+                    fused, depth, self.settings.passage_max_count
                 )
                 for name, ranked in rankings.items():
                     lines.setdefault(name, {}).setdefault(method, []).append(
@@ -688,7 +687,8 @@ class Evalutator:
             The queries, theme first.
         """
         request = self._request(case.theme, case.mood, case.scenario)
-        return build_query_plan(request, self.settings.query_plan_max_count)
+        plan = build_fallback_plan(request, self.settings.query_plan_max_count)
+        return retrieval_queries(request, plan)
 
     def _fusers(
         self, rrf_k_values: Sequence[int], vector_weights: Sequence[float]

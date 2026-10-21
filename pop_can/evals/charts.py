@@ -91,9 +91,9 @@ def axis_limit(highest: float) -> float:
 
 
 def plot_search(scores: Sequence[SearchScore]) -> Figure:
-    """Chart Hit Rate@K and MRR@K of every search for every kind of query.
+    """Chart Hit Rate@K and MRR@K of every search for every query.
 
-    One column per kind of query, with the merged pool of the queries last, and
+    One column per query, with the merged pool of the queries last, and
     one row per metric, with a line for each search. A search keeps its color in
     every panel.
 

@@ -24,7 +24,6 @@ from pop_can.playlist.models import (
     PlaylistDraft,
     PlaylistTrack,
     QueryHit,
-    QueryKind,
     QueryPlan,
     RetrievalSignals,
     SongCandidate,
@@ -263,11 +262,11 @@ def make_pooled_candidate() -> SongCandidate:
     candidate = make_candidate()
     candidate.hits = [
         QueryHit(
-            kind=QueryKind.THEME,
+            query_id="q1",
             signals=RetrievalSignals(text_score=7.25, text_rank=2, fused_score=0.0161),
         ),
         QueryHit(
-            kind=QueryKind.THEME_MOOD,
+            query_id="q2",
             signals=RetrievalSignals(
                 semantic_score=0.82, semantic_rank=1, fused_score=0.0164
             ),
@@ -286,25 +285,22 @@ def test_a_candidate_from_a_search_has_no_hits_or_pool_score() -> None:
 
 
 def test_pooled_candidate_round_trips_with_each_querys_signals() -> None:
-    """Both hits, their kinds and the pool score survive JSON."""
+    """Both hits, their query ids and the pool score survive JSON."""
     candidate = make_pooled_candidate()
 
     restored = SongCandidate.model_validate_json(candidate.model_dump_json())
 
     assert restored == candidate
-    assert [hit.kind for hit in restored.hits] == [
-        QueryKind.THEME,
-        QueryKind.THEME_MOOD,
-    ]
+    assert [hit.query_id for hit in restored.hits] == ["q1", "q2"]
     assert restored.hits[1].signals.semantic_rank == 1
     assert restored.pool_score == 0.0325
 
 
-def test_hit_kinds_must_be_unique_within_a_candidate() -> None:
-    """Two hits from the same kind of query are rejected, naming the kind."""
-    hit = QueryHit(kind=QueryKind.THEME, signals=RetrievalSignals(text_rank=1))
+def test_hit_query_ids_must_be_unique_within_a_candidate() -> None:
+    """Two hits from the same query are rejected, naming the query."""
+    hit = QueryHit(query_id="q1", signals=RetrievalSignals(text_rank=1))
 
-    with pytest.raises(ValidationError, match=r"repeated: \['theme'\]"):
+    with pytest.raises(ValidationError, match=r"repeated: \['q1'\]"):
         SongCandidate(song=make_candidate().song, hits=[hit, hit])
 
 

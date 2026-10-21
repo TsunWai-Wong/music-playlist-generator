@@ -179,12 +179,6 @@ class Settings(BaseSettings):
         query_guard_allow_threshold: Lowest probability, from 0 to 1, that the
             decider says a request may proceed, at which the request is
             allowed. A lower probability rejects it.
-        query_weight_theme: How much the theme-only query counts in the
-            candidate pool.
-        query_weight_theme_mood: The same for the theme with the moods.
-        query_weight_theme_scenario: The same for the theme with the scenario.
-        query_weight_theme_mood_scenario: The same for the theme with the moods
-            and the scenario.
         match_min_qualification: Lowest qualification, from 0 to 1 (the
             probability that the evaluator says the song is appropriate for the
             playlist), at which an evaluated song counts as a match.
@@ -289,10 +283,6 @@ class Settings(BaseSettings):
     query_plan_text_max_length: int = Field(ge=1)
     query_rewriter_timeout_seconds: float = Field(gt=0, allow_inf_nan=False)
     query_guard_allow_threshold: float = Field(ge=0, le=1, allow_inf_nan=False)
-    query_weight_theme: float = Field(gt=0, allow_inf_nan=False)
-    query_weight_theme_mood: float = Field(gt=0, allow_inf_nan=False)
-    query_weight_theme_scenario: float = Field(gt=0, allow_inf_nan=False)
-    query_weight_theme_mood_scenario: float = Field(gt=0, allow_inf_nan=False)
 
     match_min_qualification: float = Field(ge=0, le=1, allow_inf_nan=False)
     match_min_dimension: float = Field(ge=0, le=1, allow_inf_nan=False)

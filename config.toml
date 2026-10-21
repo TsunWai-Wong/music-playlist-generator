@@ -152,16 +152,6 @@ query_rewriter_timeout_seconds = 30
 # Starting value, not calibrated: choose it with the guardrail evaluation.
 query_guard_allow_threshold = 0.5
 
-# How much each kind of query counts in the candidate pool: a song's pool score
-# is the sum, over the queries that found it, of the query's weight times the
-# song's fused score. The theme words are inside every other query, so a
-# full-strength theme query counts them twice: halving it ranks the right song
-# higher.
-query_weight_theme = 0.5
-query_weight_theme_mood = 1.0
-query_weight_theme_scenario = 1.0
-query_weight_theme_mood_scenario = 1.0
-
 # When an evaluated song counts as a match. The decider rates a song's theme,
 # mood and scenario against levels of agreement; a score is how far up those
 # levels it landed, from 0 for the lowest level to 1 for the highest, so 0.5 is

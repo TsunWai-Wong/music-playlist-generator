@@ -23,6 +23,7 @@ from pop_can.playlist.models import (
     EvaluatedCandidate,
     EvaluationScores,
     PlaylistRequest,
+    QueryPlan,
     SongCandidate,
     SongSummary,
 )
@@ -130,11 +131,14 @@ class FakeRetriever:
         self.pool = pool
         self.requests: list[PlaylistRequest] = []
 
-    def retrieve(self, request: PlaylistRequest) -> list[SongCandidate]:
+    def retrieve(
+        self, request: PlaylistRequest, plan: QueryPlan | None = None
+    ) -> list[SongCandidate]:
         """Record the request and return the pool.
 
         Args:
             request: The playlist request.
+            plan: The search texts to run; unused.
 
         Returns:
             The fixed pool.

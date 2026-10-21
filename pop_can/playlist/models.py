@@ -346,15 +346,6 @@ Score = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 FiniteFloat = Annotated[float, Field(allow_inf_nan=False)]
 
 
-class QueryKind(StrEnum):
-    """Which part of a request a retrieval query is built from."""
-
-    THEME = "theme"
-    THEME_MOOD = "theme_mood"
-    THEME_SCENARIO = "theme_scenario"
-    THEME_MOOD_SCENARIO = "theme_mood_scenario"
-
-
 class PassageSource(StrEnum):
     """Where the text of a ``LyricPassage`` was taken from."""
 
@@ -450,13 +441,14 @@ class RetrievalQuery(StrictModel):
     """One search to run for a playlist request.
 
     Attributes:
-        kind: Which part of the request the text is built from.
+        query_id: Which query this is: ``q1``, ``q2``, and so on by position in
+            the plan (see ``QueryPlan.query_ids``).
         text: What the songs should be about, with single spaces between words.
         preferred_artists: Artists whose songs the search should lift; empty
             when the request names none.
     """
 
-    kind: QueryKind
+    query_id: NonBlankStr
     text: NonBlankStr
     preferred_artists: list[NonBlankStr] = Field(default_factory=list)
 
@@ -529,11 +521,11 @@ class QueryHit(StrictModel):
     """How one retrieval query found a song.
 
     Attributes:
-        kind: Which query found the song.
+        query_id: The query that found the song.
         signals: What that query's searches reported for the song.
     """
 
-    kind: QueryKind
+    query_id: NonBlankStr
     signals: RetrievalSignals
 
 
@@ -553,11 +545,11 @@ class SongCandidate(StrictModel):
             search found carries its full lyrics instead (see
             ``CandidateRetriever``).
         hits: How each query found the song, in query order; at most one per
-            kind. Empty unless the candidate comes from the pool.
+            query. Empty unless the candidate comes from the pool.
         pool_score: The sum of the hits' ``fused_score``, which is Reciprocal
-            Rank Fusion over every ranking that found the song, each times the
-            weight of its query's kind; a hit without a ``fused_score`` adds
-            nothing. ``None`` unless the candidate comes from the pool.
+            Rank Fusion over every ranking that found the song; a hit without a
+            ``fused_score`` adds nothing. ``None`` unless the candidate comes
+            from the pool.
     """
 
     song: SongSummary
@@ -585,19 +577,19 @@ class SongCandidate(StrictModel):
         return self
 
     @model_validator(mode="after")
-    def check_hit_kinds_are_unique(self) -> Self:
-        """Reject two hits from the same kind of query.
+    def check_hit_query_ids_are_unique(self) -> Self:
+        """Reject two hits from the same query.
 
         Returns:
             The validated candidate.
 
         Raises:
-            ValueError: If a kind of query appears in more than one hit.
+            ValueError: If a query appears in more than one hit.
         """
-        kinds = [hit.kind for hit in self.hits]
-        repeated = sorted({kind.value for kind in kinds if kinds.count(kind) > 1})
+        ids = [hit.query_id for hit in self.hits]
+        repeated = sorted({query_id for query_id in ids if ids.count(query_id) > 1})
         if repeated:
-            raise ValueError(f"Hit kinds must be unique, repeated: {repeated}")
+            raise ValueError(f"Hit query ids must be unique, repeated: {repeated}")
         return self
 
 

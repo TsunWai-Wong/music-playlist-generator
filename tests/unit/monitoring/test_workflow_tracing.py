@@ -35,6 +35,7 @@ from pop_can.playlist.models import (
     LyricPassage,
     PassageSource,
     PlaylistRequest,
+    QueryPlan,
     SongCandidate,
 )
 from pop_can.playlist.stages import WorkflowFailed
@@ -117,16 +118,19 @@ class RateLimitedOnceDecider(MeteredDecider):
 class LyricRetriever(FakeRetriever):
     """A retriever whose candidates each carry a passage holding a sentinel."""
 
-    def retrieve(self, request: PlaylistRequest) -> list[SongCandidate]:
+    def retrieve(
+        self, request: PlaylistRequest, plan: QueryPlan | None = None
+    ) -> list[SongCandidate]:
         """Return the pool with a passage on every candidate.
 
         Args:
             request: The playlist request.
+            plan: The search texts to run; unused.
 
         Returns:
             The candidates, each with one lyric passage.
         """
-        pool = super().retrieve(request)
+        pool = super().retrieve(request, plan)
         passage = LyricPassage(
             passage_id="p1", source=PassageSource.LYRIC, text=LYRIC_SENTINEL
         )

@@ -32,7 +32,6 @@ from pop_can.playlist.evaluator import SongEvaluator
 from pop_can.playlist.models import (
     EvaluationScores,
     PlaylistRequest,
-    QueryKind,
     SongCandidate,
     SongSummary,
 )
@@ -302,10 +301,10 @@ def test_evaluate_search_cuts_every_k_from_one_search_per_query() -> None:
         "hybrid k=60 tw=1 vw=1",
     }
     assert {query for _, query, _ in scores} == {
-        "theme",
-        "theme_mood",
-        "theme_scenario",
-        "theme_mood_scenario",
+        "q1",
+        "q2",
+        "q3",
+        "q4",
         "merged_pool",
     }
     for (_, _, k), score in scores.items():
@@ -324,11 +323,11 @@ def test_the_hybrid_search_is_scored_at_every_level_of_rrf_k() -> None:
 
     scores = search_scores(evaluator, [make_retrieval_case(1)], [1, 2], [1, 60])
 
-    assert scores["hybrid k=1 tw=1 vw=1", "theme", 1].hit_rate == 1.0
-    assert scores["hybrid k=60 tw=1 vw=1", "theme", 1].hit_rate == 0.0
-    assert scores["hybrid k=60 tw=1 vw=1", "theme", 2].hit_rate == 1.0
-    assert scores["text", "theme", 1].hit_rate == 1.0
-    assert scores["vector", "theme", 1].hit_rate == 0.0
+    assert scores["hybrid k=1 tw=1 vw=1", "q1", 1].hit_rate == 1.0
+    assert scores["hybrid k=60 tw=1 vw=1", "q1", 1].hit_rate == 0.0
+    assert scores["hybrid k=60 tw=1 vw=1", "q1", 2].hit_rate == 1.0
+    assert scores["text", "q1", 1].hit_rate == 1.0
+    assert scores["vector", "q1", 1].hit_rate == 0.0
 
 
 def test_the_hybrid_search_is_scored_at_every_level_of_the_vector_weight() -> None:
@@ -341,8 +340,8 @@ def test_the_hybrid_search_is_scored_at_every_level_of_the_vector_weight() -> No
         evaluator, [make_retrieval_case(1)], [1], vector_weights=[1.0, 2.0]
     )
 
-    assert scores["hybrid k=60 tw=1 vw=1", "theme", 1].hit_rate == 1.0
-    assert scores["hybrid k=60 tw=1 vw=2", "theme", 1].hit_rate == 0.0
+    assert scores["hybrid k=60 tw=1 vw=1", "q1", 1].hit_rate == 1.0
+    assert scores["hybrid k=60 tw=1 vw=2", "q1", 1].hit_rate == 0.0
 
 
 def test_the_configured_text_weight_is_used_and_named() -> None:
@@ -356,7 +355,7 @@ def test_the_configured_text_weight_is_used_and_named() -> None:
         evaluator, [make_retrieval_case(1)], [1], vector_weights=[2.0]
     )
 
-    assert scores["hybrid k=60 tw=3 vw=2", "theme", 1].hit_rate == 1.0
+    assert scores["hybrid k=60 tw=3 vw=2", "q1", 1].hit_rate == 1.0
 
 
 def make_query_rankings(
@@ -385,45 +384,30 @@ def make_query_rankings(
     }
 
 
-def test_the_merged_pool_ranks_a_song_several_queries_found_first() -> None:
-    """A song every query put second beats the song each query put first."""
-    settings = make_settings().model_copy(
-        update={f"query_weight_{kind.value}": 1.0 for kind in QueryKind}
-    )
+def test_the_merged_pool_takes_the_best_song_of_every_query_first() -> None:
+    """A song every query put second comes after the song each query put first."""
     rankings = make_query_rankings([2, 1], [3, 1], [4, 1], [5, 1])
-    evaluator = make_evaluator(QuerySearch(rankings), FakeSearch([]), settings=settings)
+    evaluator = make_evaluator(QuerySearch(rankings), FakeSearch([]))
 
-    scores = search_scores(evaluator, [make_retrieval_case(1)], [1, 2])
+    scores = search_scores(evaluator, [make_retrieval_case(1)], [1, 4, 5])
 
-    for kind in QueryKind:
-        assert scores["text", kind.value, 1].hit_rate == 0.0
-    assert scores["text", "merged_pool", 1].hit_rate == 1.0
-    assert scores["text", "merged_pool", 1].mrr == 1.0
-    assert scores["hybrid k=60 tw=1 vw=1", "merged_pool", 1].hit_rate == 1.0
+    for query_id in ("q1", "q2", "q3", "q4"):
+        assert scores["text", query_id, 1].hit_rate == 0.0
+    assert scores["text", "merged_pool", 4].hit_rate == 0.0
+    assert scores["text", "merged_pool", 5].hit_rate == 1.0
+    assert scores["text", "merged_pool", 5].mrr == pytest.approx(1 / 5)
+    assert scores["hybrid k=60 tw=1 vw=1", "merged_pool", 5].hit_rate == 1.0
 
 
-@pytest.mark.parametrize(
-    ("theme_weight", "full_weight", "expected_hit_rate"),
-    [(3.0, 1.0, 1.0), (1.0, 3.0, 0.0)],
-)
-def test_the_merged_pool_counts_each_kind_of_query_by_its_weight(
-    theme_weight: float, full_weight: float, expected_hit_rate: float
-) -> None:
-    """The query that counts more puts its first song first; its own score is unchanged."""
-    settings = make_settings().model_copy(
-        update={f"query_weight_{kind.value}": 1.0 for kind in QueryKind}
-        | {
-            "query_weight_theme": theme_weight,
-            "query_weight_theme_mood_scenario": full_weight,
-        }
-    )
-    rankings = make_query_rankings([2], [], [], [3])
-    evaluator = make_evaluator(QuerySearch(rankings), FakeSearch([]), settings=settings)
+def test_the_merged_pool_finds_a_song_only_one_query_ranks_first() -> None:
+    """The query that is alone in finding the song still puts it in the pool."""
+    rankings = make_query_rankings([2], [3], [4], [1])
+    evaluator = make_evaluator(QuerySearch(rankings), FakeSearch([]))
 
-    scores = search_scores(evaluator, [make_retrieval_case(2)], [1])
+    scores = search_scores(evaluator, [make_retrieval_case(1)], [1, 4])
 
-    assert scores["text", "theme", 1].hit_rate == 1.0
-    assert scores["text", "merged_pool", 1].hit_rate == expected_hit_rate
+    assert scores["text", "q4", 1].hit_rate == 1.0
+    assert scores["text", "merged_pool", 4].hit_rate == 1.0
 
 
 @pytest.mark.parametrize(
@@ -612,7 +596,7 @@ def make_run(command: str, ran_at: datetime) -> EvaluationRun:
     Returns:
         The run.
     """
-    score = SearchScore(method="text", query="theme", k=5, hit_rate=0.5, mrr=0.25)
+    score = SearchScore(method="text", query="q1", k=5, hit_rate=0.5, mrr=0.25)
     return EvaluationRun(
         command=command,
         ran_at=ran_at,
@@ -681,7 +665,7 @@ def make_levels_run() -> EvaluationRun:
             hit_rate=0.1 * (number + 1),
             mrr=0.05 * (number + 1),
         )
-        for query in ("theme", "merged_pool")
+        for query in ("q1", "merged_pool")
         for k in (5, 10)
         for number, method in enumerate(methods)
     ]
@@ -777,7 +761,7 @@ def test_the_full_request_is_searched_as_one_more_combination() -> None:
         "starting over late-night driving",
         "starting over calm late-night driving",
     ]
-    assert {query for _, query, _ in scores} >= {"theme_mood_scenario"}
+    assert {query for _, query, _ in scores} >= {"q4"}
 
 
 def test_a_request_without_a_mood_has_no_full_request_combination() -> None:
@@ -794,4 +778,4 @@ def test_a_request_without_a_mood_has_no_full_request_combination() -> None:
         "starting over",
         "starting over late-night driving",
     ]
-    assert "theme_mood_scenario" not in {query for _, query, _ in scores}
+    assert {query for _, query, _ in scores} == {"q1", "q2", "merged_pool"}
