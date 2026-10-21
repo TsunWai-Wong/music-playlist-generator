@@ -61,6 +61,7 @@ PINNED_SETTINGS = {
     "evaluator_candidates_per_song": 1.5,
     "revision_candidates_per_song": 3.0,
     "evaluator_max_consecutive_failures": 3,
+    "evaluator_max_workers": 1,
     "ranking_weight_theme_at_min_variability": 0.4,
     "ranking_weight_mood_at_min_variability": 0.4,
     "ranking_weight_scenario_at_min_variability": 0.2,

@@ -89,7 +89,9 @@ class Settings(BaseSettings):
             AI calls that were tried that way.
         composer_model: Gemini model that composes the playlist.
         gemini_api_key: API key for the Gemini API, which composes the
-            playlist.
+            playlist and embeds text.
+        embedding_model: Gemini model that embeds text, for example
+            ``gemini-embedding-2``; ``None`` until one is chosen.
         candidate_pool_min: Smallest candidate pool worth evaluating.
         candidate_pool_max: Largest candidate pool sent to evaluation.
         revision_limit: Extra attempts allowed after the validator rejects a
@@ -113,6 +115,8 @@ class Settings(BaseSettings):
         evaluator_max_consecutive_failures: Failures in a row after which the
             evaluation of one request stops, leaving the rest of the pool
             unevaluated.
+        evaluator_max_workers: Most candidates asked about at once while
+            evaluating one request. 1 asks one after another.
         request_song_count_min: Fewest songs a playlist request may ask for.
         request_song_count_max: Most songs a playlist request may ask for.
         request_variability_min: Lowest variability a request may ask for.
@@ -149,6 +153,14 @@ class Settings(BaseSettings):
             hubness from the song's similarity. 0 turns it off.
         hubness_neighbours: How many of its nearest songs a song's hubness
             averages over.
+        embedding_dimensions: Length of each vector the Gemini embedding model
+            returns, from 128 to 3072. It must equal the size of the vector
+            column in the database to store the vectors there.
+        embedding_batch_size: How many texts are embedded in one request.
+        embedding_max_attempts: Most times to embed one batch when the API is
+            rate limited, counting the first; 1 never asks again.
+        embedding_retry_wait_seconds: Wait before asking again after a rate
+            limit that names no wait of its own, in seconds.
         query_plan_max_count: Most search queries built from one playlist
             request. When the request would give more, the later ones are
             dropped and the theme query is always kept.
@@ -215,6 +227,7 @@ class Settings(BaseSettings):
     decider_gateway_id: NonBlankStr | None = None
     composer_model: NonBlankStr | None = None
     gemini_api_key: SecretStr | None = None
+    embedding_model: NonBlankStr | None = None
 
     candidate_pool_min: int = Field(ge=1)
     candidate_pool_max: int = Field(ge=1)
@@ -226,6 +239,7 @@ class Settings(BaseSettings):
     evaluator_backoff_seconds: float = Field(ge=0, allow_inf_nan=False)
     evaluator_candidates_per_song: float = Field(ge=1, allow_inf_nan=False)
     evaluator_max_consecutive_failures: int = Field(ge=1)
+    evaluator_max_workers: int = Field(ge=1)
 
     request_song_count_min: int = Field(ge=1)
     request_song_count_max: int = Field(ge=1)
@@ -247,6 +261,11 @@ class Settings(BaseSettings):
     hybrid_vector_weight: float = Field(gt=0, allow_inf_nan=False)
     vector_hubness_penalty: float = Field(ge=0, allow_inf_nan=False)
     hubness_neighbours: int = Field(ge=1)
+
+    embedding_dimensions: int = Field(ge=128, le=3072)
+    embedding_batch_size: int = Field(ge=1)
+    embedding_max_attempts: int = Field(ge=1)
+    embedding_retry_wait_seconds: float = Field(gt=0, allow_inf_nan=False)
 
     query_plan_max_count: int = Field(ge=1)
     query_weight_theme: float = Field(gt=0, allow_inf_nan=False)

@@ -6,13 +6,17 @@ decider. It sends a candidate through three steps that live elsewhere:
 (see ``pop_can.agent.decider``) carries the request. This module adds what is
 left: the result, and turning every failure into an ``EvaluatorError`` that
 says whether trying again may help and carries no secret. ``evaluate_many``
-runs it over a pool: how many candidates it evaluates depends on how many songs
-the request asks for.
+runs it over a pool, several candidates at a time: how many it evaluates depends
+on how many songs the request asks for.
 """
 
 import math
+from collections import deque
 from collections.abc import Mapping, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextvars import copy_context
 from decimal import Decimal
+from itertools import islice
 from typing import Self
 
 from openinference.semconv.trace import SpanAttributes
@@ -237,13 +241,15 @@ class SongEvaluator:
     def evaluate_many(
         self, request: PlaylistRequest, candidates: Sequence[SongCandidate]
     ) -> BatchEvaluation:
-        """Evaluate the front of a pool, one candidate after another.
+        """Evaluate the front of a pool, several candidates at a time.
 
         At most ``candidate_limit`` candidates are evaluated, taken in the order
-        the pool gives them (best first). A song that fails does not stop the
-        rest, but ``evaluator_max_consecutive_failures`` failures in a row do:
-        the decider is probably down, and each further call could wait out the
-        whole timeout.
+        the pool gives them (best first), with up to ``evaluator_max_workers``
+        asked about at once. Outcomes are read in pool order. A song that fails
+        does not stop the rest, but ``evaluator_max_consecutive_failures``
+        failures in a row do: the decider is probably down, and each further
+        call could wait out the whole timeout. No new candidate is started after
+        that, but the ones already being asked about are finished and kept.
 
         Args:
             request: The playlist request.
@@ -257,25 +263,44 @@ class SongEvaluator:
             ValueError: If a question the request needs is missing from the
                 questions this evaluator was given, which is a setup mistake.
         """
+        window = candidates[: self.candidate_limit(request)]
+        workers = max(1, min(self.settings.evaluator_max_workers, len(window)))
         results: list[EvaluationResult] = []
         failures: list[EvaluationFailure] = []
         in_a_row = 0
-        for candidate in candidates[: self.candidate_limit(request)]:
-            try:
-                results.append(self.evaluate(request, candidate))
-            except EvaluatorError as error:
-                failures.append(
-                    EvaluationFailure(
-                        song_id=error.song_id,
-                        message=str(error),
-                        retryable=error.retryable,
-                    )
+        stopped = False
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+
+            def submit(candidate: SongCandidate) -> Future[EvaluationResult]:
+                """Start evaluating a candidate with the caller's trace and request id."""
+                return pool.submit(
+                    copy_context().run, self.evaluate, request, candidate
                 )
-                in_a_row += 1
-                if in_a_row == self.settings.evaluator_max_consecutive_failures:
-                    break
-            else:
-                in_a_row = 0
+
+            upcoming = iter(window)
+            pending = deque(
+                submit(candidate) for candidate in islice(upcoming, workers)
+            )
+            while pending:
+                try:
+                    results.append(pending.popleft().result())
+                except EvaluatorError as error:
+                    failures.append(
+                        EvaluationFailure(
+                            song_id=error.song_id,
+                            message=str(error),
+                            retryable=error.retryable,
+                        )
+                    )
+                    in_a_row += 1
+                    stopped = stopped or (
+                        in_a_row == self.settings.evaluator_max_consecutive_failures
+                    )
+                else:
+                    in_a_row = 0
+                next_candidate = None if stopped else next(upcoming, None)
+                if next_candidate is not None:
+                    pending.append(submit(next_candidate))
         return BatchEvaluation(
             results=results,
             failures=failures,

@@ -135,7 +135,7 @@ class Evaluator(Protocol):
     def evaluate_many(
         self, request: PlaylistRequest, candidates: Sequence[SongCandidate]
     ) -> BatchEvaluation:
-        """Evaluate candidates one after another.
+        """Evaluate candidates, several at a time.
 
         Args:
             request: The playlist request.

@@ -276,6 +276,23 @@ def test_every_decider_call_is_a_span_under_the_evaluate_stage(
     assert answers["qualification"] == {"type": "noul", "noul": 0.9}
 
 
+def test_calls_made_in_parallel_are_still_spans_under_the_evaluate_stage(
+    exporter: InMemorySpanExporter,
+) -> None:
+    """Worker threads do not start traces of their own."""
+    world = World(evaluator_max_workers=3)
+    world.decider = MeteredDecider()
+
+    world.workflow().run(make_request(3))
+
+    spans = exporter.get_finished_spans()
+    [evaluate] = named(spans, "evaluate")
+    calls = named(spans, "decider_call")
+    song_ids = [attributes(call)["decider.song_id"] for call in calls]
+    assert sorted(song_ids) == [1, 2, 3, 4, 5]
+    assert all(parent_id(call) == evaluate.context.span_id for call in calls)
+
+
 def test_the_request_id_is_recorded_when_one_is_bound(
     exporter: InMemorySpanExporter,
 ) -> None:
