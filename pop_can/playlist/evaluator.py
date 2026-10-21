@@ -149,6 +149,8 @@ class SongEvaluator:
             timeout=settings.evaluator_timeout_seconds,
             model=settings.evaluator_model,
             api_key=settings.decider_api_key,
+            api=settings.decider_api,
+            gateway_id=settings.decider_gateway_id,
         )
         decider = RetryingDecider(
             http_decider,

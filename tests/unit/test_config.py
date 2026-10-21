@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from pop_can.config import AppEnvironment, Settings
+from pop_can.config import AppEnvironment, DeciderApi, Settings
 
 ENV_EXAMPLE = Path(__file__).resolve().parents[2] / ".env.example"
 CONFIG_TOML = Path(__file__).resolve().parents[2] / "config.toml"
@@ -72,8 +72,10 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.elasticsearch_url == "http://localhost:9200"
     assert settings.elasticsearch_index == "lyrics"
     assert settings.evaluator_model is None
+    assert settings.decider_api is DeciderApi.SYSTEMONE
     assert settings.decider_url == "http://127.0.0.1:8000"
     assert settings.decider_api_key is None
+    assert settings.decider_gateway_id is None
     assert settings.evaluator_timeout_seconds == 180
     assert settings.evaluator_max_attempts == 3
     assert settings.evaluator_backoff_seconds == 5.0
@@ -129,6 +131,8 @@ def test_defaults_load_from_an_empty_environment() -> None:
         ("ELASTICSEARCH_URL", "http://es:9200", "elasticsearch_url", "http://es:9200"),
         ("ELASTICSEARCH_INDEX", "songs", "elasticsearch_index", "songs"),
         ("EVALUATOR_MODEL", "eval-model", "evaluator_model", "eval-model"),
+        ("DECIDER_API", "cloudflare", "decider_api", DeciderApi.CLOUDFLARE),
+        ("DECIDER_GATEWAY_ID", "default", "decider_gateway_id", "default"),
         ("DECIDER_URL", "http://decider:9000", "decider_url", "http://decider:9000"),
         ("EVALUATOR_TIMEOUT_SECONDS", "30", "evaluator_timeout_seconds", 30.0),
         ("EVALUATOR_MAX_ATTEMPTS", "1", "evaluator_max_attempts", 1),
@@ -423,6 +427,7 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
             "evaluator_max_consecutive_failures",
         ),
         ({"DECIDER_URL": "  "}, "decider_url"),
+        ({"DECIDER_API": "openai"}, "decider_api"),
     ],
 )
 def test_invalid_values_are_rejected(

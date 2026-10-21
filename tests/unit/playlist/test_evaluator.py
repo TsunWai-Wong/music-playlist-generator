@@ -20,7 +20,7 @@ from pop_can.agent.decider import (
     RetryingDecider,
     ScoreQuestion,
 )
-from pop_can.config import Settings
+from pop_can.config import DeciderApi, Settings
 from pop_can.playlist.evaluation import build_decider_request
 from pop_can.playlist.evaluator import (
     BatchEvaluation,
@@ -266,8 +266,10 @@ def test_a_missing_guiding_question_is_a_setup_mistake_not_an_evaluator_error() 
 def test_from_settings_builds_a_decider_client_from_the_settings() -> None:
     """URL, timeout, model, key and retry limits come from the settings only."""
     settings = make_settings(
+        decider_api=DeciderApi.SYSTEMONE,
         decider_url="http://decider.test:9000",
         decider_api_key=SecretStr("dk-test"),
+        decider_gateway_id="gateway-test",
         evaluator_model="strands-decider-latest",
         evaluator_timeout_seconds=42,
         evaluator_max_attempts=4,
@@ -282,6 +284,7 @@ def test_from_settings_builds_a_decider_client_from_the_settings() -> None:
     http_decider = evaluator.decider.decider
     assert isinstance(http_decider, HttpDecider)
     assert http_decider.url == "http://decider.test:9000/v1/systemone"
+    assert http_decider.gateway_id == "gateway-test"
     assert http_decider.timeout == 42
     assert http_decider.model == "strands-decider-latest"
     assert http_decider.api_key is not None

@@ -29,6 +29,13 @@ class AppEnvironment(StrEnum):
     PRODUCTION = "production"
 
 
+class DeciderApi(StrEnum):
+    """How a decider's HTTP endpoint is addressed and its response wrapped."""
+
+    SYSTEMONE = "systemone"
+    CLOUDFLARE = "cloudflare"
+
+
 class Settings(BaseSettings):
     """Application settings.
 
@@ -64,11 +71,22 @@ class Settings(BaseSettings):
             into per run.
         evaluator_model: Model name sent to the decider with each request;
             ``None`` lets the decider use its own.
-        decider_url: Base URL of the Strands decider, normally a local
-            ``strands-decider serve``; requests go to ``/v1/systemone`` under
-            it.
-        decider_api_key: API key sent to the decider; ``None`` sends no
-            authorization (a local server needs none).
+        decider_api: How the decider is reached. ``systemone`` is the Jev API
+            (a local ``strands-decider serve`` or TypeSafe's hosted one):
+            ``decider_url`` is a base URL and requests go to ``/v1/systemone``
+            under it. ``cloudflare`` is a decider model on Cloudflare Workers
+            AI (Clef): ``decider_url`` is the model's whole ``/ai/run/...``
+            endpoint and the response comes wrapped in a ``result`` field.
+        decider_url: Base URL of the decider, or its whole endpoint for
+            ``cloudflare``; normally a local ``strands-decider serve``.
+        decider_api_key: API key sent to the decider (a Cloudflare API token
+            for ``cloudflare``); ``None`` sends no authorization (a local
+            server needs none).
+        decider_gateway_id: Cloudflare AI Gateway to send the calls through,
+            as the ``cf-aig-gateway-id`` header, so that the gateway logs
+            them (their prompts and responses too, unless it is set not to);
+            ``None`` sends no header, and no gateway then logged the Workers
+            AI calls that were tried that way.
         composer_model: Gemini model that composes the playlist.
         gemini_api_key: API key for the Gemini API, which composes the
             playlist.
@@ -191,8 +209,10 @@ class Settings(BaseSettings):
     evaluation_results_dir: Path
 
     evaluator_model: NonBlankStr | None = None
+    decider_api: DeciderApi = DeciderApi.SYSTEMONE
     decider_url: NonBlankStr = "http://127.0.0.1:8000"
     decider_api_key: SecretStr | None = None
+    decider_gateway_id: NonBlankStr | None = None
     composer_model: NonBlankStr | None = None
     gemini_api_key: SecretStr | None = None
 

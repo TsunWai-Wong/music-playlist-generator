@@ -14,7 +14,10 @@ importing it, so using them never depends on that package. The decider also has
 
 ``HttpDecider`` sends a request to the decider's ``POST /v1/systemone``, the
 same path whether the decider is a local ``strands-decider serve`` or a hosted
-service that follows the Jev API. Every way a call can fail is raised as a
+service that follows the Jev API. A decider model on Cloudflare Workers AI
+(Clef) is reached with ``DeciderApi.CLOUDFLARE``: the URL is the model's whole
+``/ai/run/...`` endpoint and the answer comes wrapped in a ``result`` field.
+Every way a call can fail is raised as a
 ``DeciderError`` with fixed text, so no URL, key or response body reaches a log
 or a person. ``RetryingDecider`` wraps any decider and asks again, after a wait,
 when the answer was a rate limit.
@@ -40,7 +43,7 @@ from pydantic import (
 )
 
 from pop_can.agent.providers.errors import ErrorClass, classify_error
-from pop_can.config import NonBlankStr
+from pop_can.config import DeciderApi, NonBlankStr
 
 Probability = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 
@@ -184,6 +187,18 @@ class DeciderResponse(BaseModel):
     latency_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
 
+class CloudflareEnvelope(BaseModel):
+    """Cloudflare's wrapper around the response of a model on Workers AI.
+
+    Attributes:
+        result: The decider's response.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    result: DeciderResponse
+
+
 class Decider(Protocol):
     """What the evaluator needs from the decider: one answer set per request."""
 
@@ -309,21 +324,30 @@ class HttpDecider:
         timeout: float,
         model: str | None,
         api_key: SecretStr | None,
+        api: DeciderApi = DeciderApi.SYSTEMONE,
+        gateway_id: str | None = None,
         post: Callable[..., requests.Response] = requests.post,
     ) -> None:
         """Set where and how to ask.
 
         Args:
             base_url: The decider's base URL; the request goes to
-                ``/v1/systemone`` under it.
+                ``/v1/systemone`` under it. For the Cloudflare API it is the
+                model's whole ``/ai/run/...`` endpoint.
             timeout: Seconds to wait for each answer.
             model: The model name to send with each request, or ``None`` to
                 let the decider use its own.
             api_key: Sent as a bearer token, or ``None`` to send no
                 authorization.
+            api: How the endpoint is addressed and the response wrapped.
+            gateway_id: The Cloudflare AI Gateway to send the request through,
+                or ``None`` to name none.
             post: The function that sends the request; replaced in tests.
         """
-        self.url = f"{base_url.rstrip('/')}/v1/systemone"
+        self.api = api
+        self.gateway_id = gateway_id
+        base = base_url.rstrip("/")
+        self.url = base if api is DeciderApi.CLOUDFLARE else f"{base}/v1/systemone"
         self.timeout = timeout
         self.model = model
         self.api_key = api_key
@@ -349,6 +373,8 @@ class HttpDecider:
         headers = {}
         if self.api_key is not None:
             headers["Authorization"] = f"Bearer {self.api_key.get_secret_value()}"
+        if self.gateway_id is not None:
+            headers["cf-aig-gateway-id"] = self.gateway_id
         try:
             response = self.post(
                 self.url, json=body, headers=headers, timeout=self.timeout
@@ -375,6 +401,8 @@ class HttpDecider:
                 status_code=response.status_code,
             )
         try:
+            if self.api is DeciderApi.CLOUDFLARE:
+                return CloudflareEnvelope.model_validate_json(response.content).result
             return DeciderResponse.model_validate_json(response.content)
         except ValidationError:
             raise DeciderError(
