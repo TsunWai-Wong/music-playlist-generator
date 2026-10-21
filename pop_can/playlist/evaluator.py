@@ -27,8 +27,7 @@ from pop_can.agent.decider import (
     DeciderError,
     DeciderQuestion,
     DeciderUsage,
-    HttpDecider,
-    RetryingDecider,
+    build_decider,
 )
 from pop_can.config import Settings
 from pop_can.monitoring import get_tracer
@@ -148,20 +147,7 @@ class SongEvaluator:
         Returns:
             The evaluator.
         """
-        http_decider = HttpDecider(
-            base_url=settings.decider_url,
-            timeout=settings.evaluator_timeout_seconds,
-            model=settings.evaluator_model,
-            api_key=settings.decider_api_key,
-            api=settings.decider_api,
-            gateway_id=settings.decider_gateway_id,
-        )
-        decider = RetryingDecider(
-            http_decider,
-            max_attempts=settings.evaluator_max_attempts,
-            backoff_seconds=settings.evaluator_backoff_seconds,
-        )
-        return cls(decider, load_questions(), settings)
+        return cls(build_decider(settings), load_questions(), settings)
 
     def evaluate(
         self, request: PlaylistRequest, candidate: SongCandidate
