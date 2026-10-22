@@ -26,11 +26,11 @@ def main() -> int:
     parser.add_argument(
         "--embedder",
         choices=["local", "gemini"],
-        default="local",
+        default="gemini",
         help=(
-            "which model the embed command uses: local is EmbeddingGemma into "
-            "curated.song_embeddings; gemini is the Gemini model of EMBEDDING_MODEL "
-            "into curated.song_embeddings_3072"
+            "which model the embed command uses: gemini (default) is the Gemini "
+            "model of EMBEDDING_MODEL into curated.song_embeddings_3072, the table "
+            "the search reads; local is EmbeddingGemma into curated.song_embeddings"
         ),
     )
     args = parser.parse_args()

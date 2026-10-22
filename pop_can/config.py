@@ -117,6 +117,10 @@ class Settings(BaseSettings):
             song a request asks for; the total is rounded up and never more
             than the pool holds. At least 1, because fewer candidates than
             songs cannot fill the playlist.
+        evaluator_candidates_min: Fewest candidates to evaluate for any
+            request, however few songs it asks for. The number evaluated is the
+            larger of this and the per-song total, and never more than the pool
+            holds. At least 1; 1 leaves the per-song total alone.
         evaluator_max_consecutive_failures: Failures in a row after which the
             evaluation of one request stops, leaving the rest of the pool
             unevaluated.
@@ -267,6 +271,7 @@ class Settings(BaseSettings):
     evaluator_max_attempts: int = Field(ge=1)
     evaluator_backoff_seconds: float = Field(ge=0, allow_inf_nan=False)
     evaluator_candidates_per_song: float = Field(ge=1, allow_inf_nan=False)
+    evaluator_candidates_min: int = Field(ge=1)
     evaluator_max_consecutive_failures: int = Field(ge=1)
     evaluator_max_workers: int = Field(ge=1)
 

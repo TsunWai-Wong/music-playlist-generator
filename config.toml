@@ -44,13 +44,23 @@ evaluator_timeout_seconds = 180
 evaluator_max_attempts = 3
 evaluator_backoff_seconds = 5.0
 
-# How many candidates to evaluate: the number of songs a request asks for times
-# evaluator_candidates_per_song, rounded up, taken from the front of the pool
-# (best first) and never more than the pool holds. It cannot be below 1, because
-# fewer candidates than songs cannot fill the playlist. Starting value, not
-# calibrated: 1.5 assumes about two in three evaluated songs are a match, so
-# change it together with the match limits below.
+# How many candidates to evaluate: the larger of evaluator_candidates_min and the
+# number of songs a request asks for times evaluator_candidates_per_song, rounded
+# up, taken from the front of the pool (best first) and never more than the pool
+# holds. The per-song factor cannot be below 1, because fewer candidates than
+# songs cannot fill the playlist. The minimum keeps a small request from
+# evaluating only a handful of songs (1 song x 1.5 would evaluate 2), and 1
+# leaves the per-song total alone. The extra attempt (revision_candidates_per_song)
+# uses the same minimum, so it looks no wider than the first attempt for a request
+# whose per-song totals are both below it. On 10 test requests the decider matched
+# 81 to 91% of the first 30 songs of the pool, so the per-song factor is more than
+# enough to find the matches; the minimum is there to score songs further back: of
+# 5 requests whose right song sat at pool position 14 to 28, scoring 30 songs put
+# it in the top 10 for all 5, scoring 15 for 1. Each scored song is a decider call
+# (about 1,000 tokens), so 30 doubles the calls of a 10-song request. Starting
+# values, not calibrated: change them together with the match limits below.
 evaluator_candidates_per_song = 1.5
+evaluator_candidates_min = 30
 
 # Evaluation of one request stops after this many failures in a row, so a
 # decider that is down or hung does not hold the request for the whole pool.

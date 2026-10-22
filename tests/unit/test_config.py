@@ -81,6 +81,7 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.evaluator_max_attempts == 3
     assert settings.evaluator_backoff_seconds == 5.0
     assert settings.evaluator_candidates_per_song == 1.5
+    assert settings.evaluator_candidates_min == 30
     assert settings.evaluator_max_consecutive_failures == 3
     assert settings.evaluator_max_workers == 4
     assert settings.composer_model is None
@@ -152,6 +153,7 @@ def test_defaults_load_from_an_empty_environment() -> None:
         ("EVALUATOR_MAX_ATTEMPTS", "1", "evaluator_max_attempts", 1),
         ("EVALUATOR_BACKOFF_SECONDS", "0", "evaluator_backoff_seconds", 0.0),
         ("EVALUATOR_CANDIDATES_PER_SONG", "1", "evaluator_candidates_per_song", 1.0),
+        ("EVALUATOR_CANDIDATES_MIN", "12", "evaluator_candidates_min", 12),
         (
             "EVALUATOR_MAX_CONSECUTIVE_FAILURES",
             "1",
@@ -502,6 +504,7 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
         ({"EVALUATOR_CANDIDATES_PER_SONG": "0.9"}, "evaluator_candidates_per_song"),
         ({"EVALUATOR_CANDIDATES_PER_SONG": "0"}, "evaluator_candidates_per_song"),
         ({"EVALUATOR_CANDIDATES_PER_SONG": "nan"}, "evaluator_candidates_per_song"),
+        ({"EVALUATOR_CANDIDATES_MIN": "0"}, "evaluator_candidates_min"),
         (
             {"EVALUATOR_MAX_CONSECUTIVE_FAILURES": "0"},
             "evaluator_max_consecutive_failures",

@@ -81,12 +81,14 @@ def make_settings(**overrides: object) -> Settings:
 
     Returns:
         Settings whose match limits are 0.5 for the qualification and 0.4 per
-        dimension.
+        dimension, and whose minimum number of evaluated candidates is 1, so
+        only the per-song factor sets the limit unless a test says otherwise.
     """
     fields = {
         "match_min_qualification": 0.5,
         "match_min_dimension": 0.4,
         "evaluator_max_workers": 1,
+        "evaluator_candidates_min": 1,
     } | overrides
     return Settings(_env_file=None, **fields)  # type: ignore[arg-type]
 
@@ -347,6 +349,55 @@ def test_the_limit_is_the_song_count_times_the_factor_rounded_up(
     evaluator, _ = make_evaluator(evaluator_candidates_per_song=factor)
 
     assert evaluator.candidate_limit(make_request(song_count)) == expected
+
+
+@pytest.mark.parametrize(
+    ("song_count", "minimum", "expected"),
+    [
+        (1, 20, 20),
+        (10, 20, 20),
+        (13, 20, 20),
+        (14, 20, 21),
+        (20, 20, 30),
+        (10, 15, 15),
+        (10, 10, 15),
+        (50, 20, 75),
+    ],
+)
+def test_the_limit_is_the_larger_of_the_minimum_and_the_per_song_total(
+    song_count: int, minimum: int, expected: int
+) -> None:
+    """A small request still evaluates the minimum; a large one scales."""
+    evaluator, _ = make_evaluator(
+        evaluator_candidates_per_song=1.5, evaluator_candidates_min=minimum
+    )
+
+    assert evaluator.candidate_limit(make_request(song_count)) == expected
+
+
+def test_a_small_request_evaluates_at_least_the_minimum() -> None:
+    """Two songs at 1.5 per song would be 3 candidates; the minimum makes it 8."""
+    evaluator, fake = make_evaluator(
+        *[make_response(**FULL_ANSWERS)] * 8, evaluator_candidates_min=8
+    )
+
+    batch = evaluator.evaluate_many(make_request(song_count=2), pool(40))
+
+    assert len(fake.requests) == 8
+    assert result_ids(batch) == list(range(8))
+    assert batch.skipped == 32
+
+
+def test_a_pool_smaller_than_the_minimum_is_evaluated_whole() -> None:
+    """The minimum never asks about songs the pool does not have."""
+    evaluator, fake = make_evaluator(
+        *[make_response(**FULL_ANSWERS)] * 5, evaluator_candidates_min=20
+    )
+
+    batch = evaluator.evaluate_many(make_request(song_count=2), pool(5))
+
+    assert len(fake.requests) == 5
+    assert batch.skipped == 0
 
 
 def test_only_the_front_of_the_pool_is_evaluated_up_to_the_limit() -> None:

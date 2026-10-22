@@ -218,11 +218,16 @@ class SongEvaluator:
             request: The playlist request.
 
         Returns:
-            The number of songs the request asks for times
-            ``evaluator_candidates_per_song``, rounded up.
+            The larger of ``evaluator_candidates_min`` and the number of songs
+            the request asks for times ``evaluator_candidates_per_song``,
+            rounded up. Evaluation never goes past the pool, so a limit above
+            the pool's size evaluates the whole pool.
         """
         factor = Decimal(str(self.settings.evaluator_candidates_per_song))
-        return math.ceil(factor * request.song_count)
+        return max(
+            self.settings.evaluator_candidates_min,
+            math.ceil(factor * request.song_count),
+        )
 
     def evaluate_many(
         self, request: PlaylistRequest, candidates: Sequence[SongCandidate]

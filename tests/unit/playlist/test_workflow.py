@@ -74,6 +74,7 @@ PINNED_SETTINGS = {
     "revision_limit": 1,
     "revision_match_min_dimension": 0.3,
     "evaluator_candidates_per_song": 1.5,
+    "evaluator_candidates_min": 1,
     "revision_candidates_per_song": 3.0,
     "evaluator_max_consecutive_failures": 3,
     "evaluator_max_workers": 1,

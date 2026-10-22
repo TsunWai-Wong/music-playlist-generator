@@ -192,8 +192,9 @@ def test_a_real_pool_gives_a_full_playlist_of_unique_songs_within_the_artist_cap
     singers = [singer for track in playlist.tracks for singer in track.song.singers]
     cap = artist_cap(SONG_COUNT, settings)
     assert max(singers.count(singer) for singer in set(singers)) <= cap
-    assert decider.calls <= math.ceil(
-        SONG_COUNT * settings.evaluator_candidates_per_song
+    assert decider.calls <= max(
+        settings.evaluator_candidates_min,
+        math.ceil(SONG_COUNT * settings.evaluator_candidates_per_song),
     )
 
 
@@ -209,5 +210,8 @@ def test_when_no_song_matches_the_workflow_fails_within_the_evaluation_bound(
         make_workflow(retriever, decider).run(request)
 
     assert caught.value.code is WorkflowFailureCode.NOT_ENOUGH_SONGS
-    wider = math.ceil(SONG_COUNT * settings.revision_candidates_per_song)
+    wider = max(
+        settings.evaluator_candidates_min,
+        math.ceil(SONG_COUNT * settings.revision_candidates_per_song),
+    )
     assert decider.calls <= wider
