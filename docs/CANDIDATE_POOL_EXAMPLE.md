@@ -2,9 +2,10 @@
 
 How the results of the retrieval queries are merged into one bounded
 candidate pool (PL-019, PL-020 and RP-03 to RP-05 of
-`REQUEST_PLANNING_STAGE_SCOPE.md`). The code is `build_fallback_plan`,
-`retrieval_queries`, `build_candidate_pool` and `merge_query_results` in
-`pop_can/playlist/retrieval.py`. The songs below are fictional and every number
+`REQUEST_PLANNING_STAGE_SCOPE.md`). The code is `retrieval_queries`,
+`build_candidate_pool` and `merge_query_results` in
+`pop_can/playlist/retrieval.py`, and `build_fallback_plan` (the deterministic
+queries) in `pop_can/playlist/planning.py`. The songs below are fictional and every number
 is checked by `tests/unit/playlist/test_candidate_pool.py`.
 
 The request is the example from `PROJECT_SCOPE.md`: theme "starting over",

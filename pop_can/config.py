@@ -172,8 +172,9 @@ class Settings(BaseSettings):
             count in proportion to where its variability lies in the request
             variability range. At most ``query_plan_max_count``.
         query_plan_text_max_length: Longest rewritten query, in characters.
-        query_rewriter_model: Model that rewrites a request into search
-            queries; ``None`` lets the provider use its own default.
+        query_rewriter_model: Gemini model that rewrites a request into search
+            queries. ``None`` until one is chosen; the workflow needs it, and
+            production requires it.
         query_rewriter_timeout_seconds: Longest to wait for the rewriter's
             answer, in seconds.
         query_guard_allow_threshold: Lowest probability, from 0 to 1, that the
@@ -473,8 +474,9 @@ class Settings(BaseSettings):
         Every problem is collected into a single error that names the
         environment variables involved and never their values. The rules are:
         ``DATABASE_URL`` is set, ``ELASTICSEARCH_URL`` is set explicitly rather
-        than defaulted to localhost, ``DECIDER_URL`` is set explicitly, and
-        ``GEMINI_API_KEY`` is set.
+        than defaulted to localhost, ``DECIDER_URL`` is set explicitly,
+        ``GEMINI_API_KEY`` is set, and ``QUERY_REWRITER_MODEL`` is set, which
+        the workflow's rewriter needs.
 
         Returns:
             The validated settings.
@@ -495,6 +497,8 @@ class Settings(BaseSettings):
             problems.append("DECIDER_URL must be set explicitly")
         if self.gemini_api_key is None:
             problems.append("GEMINI_API_KEY is required")
+        if self.query_rewriter_model is None:
+            problems.append("QUERY_REWRITER_MODEL is required")
 
         if problems:
             raise ValueError("Invalid production configuration: " + "; ".join(problems))

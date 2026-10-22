@@ -10,7 +10,8 @@ import pytest
 from pop_can.config import Settings
 from pop_can.playlist import PlaylistRequest
 from pop_can.playlist.models import QueryPlan
-from pop_can.playlist.retrieval import build_fallback_plan, retrieval_queries
+from pop_can.playlist.planning import build_fallback_plan
+from pop_can.playlist.retrieval import retrieval_queries
 
 SCOPE_ARTISTS = ["Coldplay", "Radiohead"]
 

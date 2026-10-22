@@ -22,19 +22,33 @@ from pop_can.playlist.evaluator import (
 from pop_can.playlist.models import (
     EvaluatedCandidate,
     EvaluationScores,
+    PlanningAction,
+    PlanningResult,
     PlaylistRequest,
+    QueryHit,
     QueryPlan,
+    RetrievalSignals,
     SongCandidate,
     SongSummary,
+)
+from pop_can.playlist.planning import (
+    GuardrailError,
+    GuardrailFailure,
+    QueryPlanUnavailable,
 )
 from pop_can.playlist.stages import (
     ComposeStage,
     EvaluateStage,
+    PlanStage,
     RetrieveStage,
     WorkflowFailed,
     WorkflowFailureCode,
     WorkflowState,
 )
+
+PLAN = QueryPlan(queries=["a new start", "sunrise after a long night"])
+ALLOWED = PlanningResult(action=PlanningAction.ALLOW, query_plan=PLAN)
+REJECTED = PlanningResult(action=PlanningAction.REJECT)
 
 PINNED_SETTINGS = {
     "match_min_qualification": 0.5,
@@ -120,7 +134,7 @@ def make_evaluated(
 
 
 class FakeRetriever:
-    """A retriever that returns a fixed pool and records the requests."""
+    """A retriever that returns a fixed pool and records what it is asked."""
 
     def __init__(self, pool: list[SongCandidate]) -> None:
         """Set the pool to return.
@@ -130,21 +144,50 @@ class FakeRetriever:
         """
         self.pool = pool
         self.requests: list[PlaylistRequest] = []
+        self.plans: list[QueryPlan] = []
 
     def retrieve(
-        self, request: PlaylistRequest, plan: QueryPlan | None = None
+        self, request: PlaylistRequest, plan: QueryPlan
     ) -> list[SongCandidate]:
-        """Record the request and return the pool.
+        """Record the request and the plan, and return the pool.
 
         Args:
             request: The playlist request.
-            plan: The search texts to run; unused.
+            plan: The search texts to run.
 
         Returns:
             The fixed pool.
         """
         self.requests.append(request)
+        self.plans.append(plan)
         return list(self.pool)
+
+
+class FakePlanner:
+    """A planner that returns or raises what it was told and counts its calls."""
+
+    def __init__(self, outcome: PlanningResult | Exception) -> None:
+        """Set what the planner does.
+
+        Args:
+            outcome: The result to return, or the error to raise.
+        """
+        self.outcome = outcome
+        self.requests: list[PlaylistRequest] = []
+
+    def plan(self, request: PlaylistRequest) -> PlanningResult:
+        """Record the request, then return or raise the outcome.
+
+        Args:
+            request: The playlist request.
+
+        Returns:
+            The planning result.
+        """
+        self.requests.append(request)
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        return self.outcome
 
 
 class FakeEvaluator:
@@ -170,6 +213,7 @@ class FakeEvaluator:
         self.failing = failing
         self.retryable = retryable
         self.sent: list[list[int]] = []
+        self.requests: list[PlaylistRequest] = []
 
     def candidate_limit(self, request: PlaylistRequest) -> int:
         """Return the fixed limit.
@@ -195,6 +239,7 @@ class FakeEvaluator:
             The results and failures in candidate order.
         """
         self.sent.append([candidate.song.song_id for candidate in candidates])
+        self.requests.append(request)
         results = []
         failures = []
         for candidate in candidates:
@@ -224,11 +269,14 @@ def test_the_state_cannot_be_changed_in_place() -> None:
         state.pool = []  # type: ignore[misc]
 
 
-def test_next_attempt_keeps_the_request_and_scores_and_forgets_the_rest() -> None:
-    """Only the request and the evaluated songs carry over to another attempt."""
+def test_next_attempt_keeps_the_request_the_plan_and_scores_and_forgets_the_rest() -> (
+    None
+):
+    """The request, its plan and the evaluated songs carry over to another attempt."""
     scored = make_evaluated(1, make_scores(0.9), match=True)
     state = WorkflowState(
         request=make_request(),
+        planning=ALLOWED,
         pool=[make_candidate(1)],
         evaluated={1: scored},
         compose_error="Too few songs.",
@@ -237,6 +285,7 @@ def test_next_attempt_keeps_the_request_and_scores_and_forgets_the_rest() -> Non
     following = state.next_attempt()
 
     assert following.request == state.request
+    assert following.planning == ALLOWED
     assert following.evaluated == {1: scored}
     assert following.pool == []
     assert following.draft is None
@@ -244,18 +293,182 @@ def test_next_attempt_keeps_the_request_and_scores_and_forgets_the_rest() -> Non
     assert state.pool and state.compose_error == "Too few songs."
 
 
-def test_retrieve_fills_the_pool_and_leaves_the_rest() -> None:
-    """The pool is what the retriever returned for the request."""
+def test_plan_stores_the_planning_result_and_leaves_the_rest() -> None:
+    """An allowed request keeps its plan, and nothing else in the state moves."""
+    request = make_request()
+    planner = FakePlanner(ALLOWED)
+    start = WorkflowState(request=request)
+
+    state = PlanStage(planner).run(start)
+
+    assert state.planning == ALLOWED
+    assert planner.requests == [request]
+    assert state.request == request
+    assert state.pool == []
+    assert start.planning is None
+
+
+def test_plan_is_not_run_again_for_a_request_that_was_already_planned() -> None:
+    """A later attempt reuses the plan: no model is asked a second time."""
+    planner = FakePlanner(ALLOWED)
+    first = PlanStage(planner).run(WorkflowState(request=make_request()))
+
+    second = PlanStage(planner).run(first.next_attempt())
+
+    assert second.planning == ALLOWED
+    assert len(planner.requests) == 1
+
+
+def test_a_rejected_request_ends_the_run_with_a_safe_message() -> None:
+    """The message is fixed text and the failure is not retryable."""
+    planner = FakePlanner(REJECTED)
+    request = make_request()
+
+    with pytest.raises(WorkflowFailed) as caught:
+        PlanStage(planner).run(WorkflowState(request=request))
+
+    assert caught.value.code is WorkflowFailureCode.REQUEST_REJECTED
+    assert caught.value.retryable is False
+    assert str(caught.value) == "This request cannot be used to make a playlist."
+    assert request.theme not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("failure", "retryable", "code"),
+    [
+        (
+            GuardrailFailure.UNAVAILABLE,
+            True,
+            WorkflowFailureCode.GUARDRAIL_UNAVAILABLE,
+        ),
+        (
+            GuardrailFailure.UNAVAILABLE,
+            False,
+            WorkflowFailureCode.GUARDRAIL_UNAVAILABLE,
+        ),
+        (
+            GuardrailFailure.INVALID_RESPONSE,
+            False,
+            WorkflowFailureCode.GUARDRAIL_INVALID_RESPONSE,
+        ),
+    ],
+)
+def test_a_guardrail_failure_is_a_failure_with_its_own_code_and_retry_flag(
+    failure: GuardrailFailure, retryable: bool, code: WorkflowFailureCode
+) -> None:
+    """An outage is never reported as a rejection, and keeps its retry flag."""
+    error = GuardrailError(failure, retryable=retryable)
+
+    with pytest.raises(WorkflowFailed) as caught:
+        PlanStage(FakePlanner(error)).run(WorkflowState(request=make_request()))
+
+    assert caught.value.code is code
+    assert caught.value.code is not WorkflowFailureCode.REQUEST_REJECTED
+    assert caught.value.retryable is retryable
+    assert str(caught.value) == str(error)
+
+
+def test_no_search_queries_at_all_is_a_failure_that_is_not_retryable() -> None:
+    """The deterministic builder failed too, so trying again would not help."""
+    error = QueryPlanUnavailable("No search queries could be made for the request.")
+
+    with pytest.raises(WorkflowFailed) as caught:
+        PlanStage(FakePlanner(error)).run(WorkflowState(request=make_request()))
+
+    assert caught.value.code is WorkflowFailureCode.QUERY_REWRITER_UNAVAILABLE
+    assert caught.value.retryable is False
+
+
+def test_the_planning_failure_codes_are_stable() -> None:
+    """Other code and the API depend on these strings."""
+    assert {code.value for code in WorkflowFailureCode} >= {
+        "guardrail_unavailable",
+        "guardrail_invalid_response",
+        "request_rejected",
+        "query_rewriter_unavailable",
+    }
+
+
+def test_retrieve_searches_the_planned_queries_and_fills_the_pool() -> None:
+    """The pool is what the retriever returned for the request and its plan."""
     request = make_request()
     retriever = FakeRetriever([make_candidate(5), make_candidate(3)])
-    start = WorkflowState(request=request)
+    start = WorkflowState(request=request, planning=ALLOWED)
 
     state = RetrieveStage(retriever).run(start)
 
     assert [candidate.song.song_id for candidate in state.pool] == [5, 3]
     assert retriever.requests == [request]
+    assert retriever.plans == [PLAN]
     assert state.request == request
+    assert state.planning == ALLOWED
     assert start.pool == []
+
+
+@pytest.mark.parametrize("planning", [None, REJECTED], ids=["none", "rejected"])
+def test_retrieve_cannot_run_without_a_plan(planning: PlanningResult | None) -> None:
+    """A stage list that skipped planning is a setup mistake, not a search."""
+    retriever = FakeRetriever([make_candidate(1)])
+
+    with pytest.raises(ValueError, match="allowed planning result"):
+        RetrieveStage(retriever).run(
+            WorkflowState(request=make_request(), planning=planning)
+        )
+
+    assert retriever.requests == []
+
+
+def make_pooled(song_id: int, query_ids: list[str]) -> SongCandidate:
+    """Build a pool candidate that the given queries found.
+
+    Args:
+        song_id: The id of the fictional song.
+        query_ids: The queries that found it.
+
+    Returns:
+        The candidate, with a hit for each query.
+    """
+    candidate = make_candidate(song_id)
+    candidate.hits = [
+        QueryHit(query_id=query_id, signals=RetrievalSignals(text_rank=1))
+        for query_id in query_ids
+    ]
+    return candidate
+
+
+def test_every_candidate_is_judged_against_the_original_request_and_one_standard() -> (
+    None
+):
+    """Which query found a song changes neither the request nor the limits."""
+    pool = [
+        make_pooled(1, ["q1"]),
+        make_pooled(2, ["q2"]),
+        make_pooled(3, ["q1", "q2"]),
+        make_pooled(4, ["q2"]),
+    ]
+    scores = {
+        1: make_scores(0.45),
+        2: make_scores(0.45),
+        3: make_scores(0.39),
+        4: make_scores(0.39),
+    }
+    original = make_request()
+    evaluator = FakeEvaluator(scores, limit=4)
+    planned = PlanStage(FakePlanner(ALLOWED)).run(WorkflowState(request=original))
+
+    state = EvaluateStage(evaluator, make_settings()).run(
+        planned.model_copy(update={"pool": pool})
+    )
+
+    assert evaluator.requests == [original]
+    assert evaluator.requests[0] is original
+    assert state.request is original
+    assert [state.evaluated[song].match for song in (1, 2, 3, 4)] == [
+        True,
+        True,
+        False,
+        False,
+    ]
 
 
 def test_evaluate_scores_only_the_front_of_the_pool_up_to_the_limit() -> None:

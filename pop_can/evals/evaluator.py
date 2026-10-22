@@ -52,9 +52,9 @@ from pop_can.playlist.models import (
     SongSummary,
     StrictModel,
 )
+from pop_can.playlist.planning import build_fallback_plan
 from pop_can.playlist.retrieval import (
     CandidateRetriever,
-    build_fallback_plan,
     merge_query_results,
     retrieval_queries,
 )

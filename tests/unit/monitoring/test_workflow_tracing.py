@@ -119,13 +119,13 @@ class LyricRetriever(FakeRetriever):
     """A retriever whose candidates each carry a passage holding a sentinel."""
 
     def retrieve(
-        self, request: PlaylistRequest, plan: QueryPlan | None = None
+        self, request: PlaylistRequest, plan: QueryPlan
     ) -> list[SongCandidate]:
         """Return the pool with a passage on every candidate.
 
         Args:
             request: The playlist request.
-            plan: The search texts to run; unused.
+            plan: The search texts to run.
 
         Returns:
             The candidates, each with one lyric passage.
@@ -221,6 +221,7 @@ def test_a_run_is_one_workflow_span_with_a_span_for_each_stage(
     assert sorted(span.name for span in stages) == [
         "compose",
         "evaluate",
+        "plan",
         "retrieve",
         "validate",
     ]
@@ -322,7 +323,7 @@ def test_a_second_attempt_has_its_own_spans_and_reuses_the_scored_songs(
     spans = exporter.get_finished_spans()
     [root] = named(spans, "workflow")
     assert attributes(root)["workflow.standards_lowered"] is True
-    for name in ("retrieve", "evaluate", "compose", "validate"):
+    for name in ("plan", "retrieve", "evaluate", "compose", "validate"):
         attempts = [attributes(span)["workflow.attempt"] for span in named(spans, name)]
         assert attempts == [1, 2]
     first, second = named(spans, "evaluate")

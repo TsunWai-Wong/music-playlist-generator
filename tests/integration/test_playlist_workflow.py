@@ -20,10 +20,13 @@ from pop_can.playlist import PlaylistRequest
 from pop_can.playlist.composer import PlaylistComposer, artist_cap
 from pop_can.playlist.evaluation import load_questions
 from pop_can.playlist.evaluator import SongEvaluator
+from pop_can.playlist.models import PlanningAction, PlanningResult
+from pop_can.playlist.planning import build_fallback_plan
 from pop_can.playlist.retrieval import CandidateRetriever
 from pop_can.playlist.stages import (
     ComposeStage,
     EvaluateStage,
+    PlanStage,
     RetrieveStage,
     Stage,
     WorkflowFailed,
@@ -88,6 +91,35 @@ class UniformDecider:
         )
 
 
+class FallbackPlanner:
+    """A planner that allows every request and plans the deterministic queries.
+
+    The guardrail and the rewriter are models, so these tests leave them out.
+    """
+
+    def __init__(self, settings: Settings) -> None:
+        """Keep the settings that cap the plan.
+
+        Args:
+            settings: Settings that hold the largest plan.
+        """
+        self.settings = settings
+
+    def plan(self, request: PlaylistRequest) -> PlanningResult:
+        """Allow the request and plan its fallback queries.
+
+        Args:
+            request: The playlist request.
+
+        Returns:
+            An allowed result with the fallback plan.
+        """
+        return PlanningResult(
+            action=PlanningAction.ALLOW,
+            query_plan=build_fallback_plan(request, self.settings.query_plan_max_count),
+        )
+
+
 @pytest.fixture(scope="module")
 def retriever() -> Iterator[CandidateRetriever]:
     """Build one retriever for the module, or skip if a service is not ready."""
@@ -107,7 +139,7 @@ def retriever() -> Iterator[CandidateRetriever]:
 def make_workflow(
     retriever: CandidateRetriever, decider: UniformDecider
 ) -> PlaylistWorkflow:
-    """Assemble the standard workflow over the real retriever and a fake decider.
+    """Assemble the workflow over the real retriever, a fake decider and a fake planner.
 
     Args:
         retriever: The real retriever.
@@ -119,15 +151,16 @@ def make_workflow(
     questions = load_questions()
 
     def build_stages(settings: Settings) -> list[Stage]:
-        """Build the three stages for one attempt.
+        """Build the four stages for one attempt.
 
         Args:
             settings: The settings of this attempt.
 
         Returns:
-            The retrieve, evaluate and compose stages.
+            The plan, retrieve, evaluate and compose stages.
         """
         return [
+            PlanStage(FallbackPlanner(settings)),
             RetrieveStage(retriever),
             EvaluateStage(SongEvaluator(decider, questions, settings), settings),
             ComposeStage(PlaylistComposer(settings), settings),

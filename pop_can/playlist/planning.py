@@ -5,7 +5,11 @@ may proceed under the application's input policy
 (``prompts/request_guardrail.toml``). It answers allow or reject, and a failure
 to get an answer is an error, never a silent allow.
 
-A language model then rewrites an allowed request into search queries
+``PlanningService`` runs the whole stage: the guard, then for an allowed request
+the rewriter, with the deterministic plan (``build_fallback_plan``) when the
+rewriter fails or its answer is invalid.
+
+A language model rewrites an allowed request into search queries
 (``QueryRewriter``),
 and code checks what it returned (``validate_query_plan``). How many queries to
 ask for depends on the request's variability (``target_query_count``): few
@@ -21,6 +25,7 @@ wrong without quoting the request or the answer, so they are safe to log.
 """
 
 import json
+import logging
 import math
 import tomllib
 from collections.abc import Sequence
@@ -42,14 +47,18 @@ from pop_can.agent.decider import (
 )
 from pop_can.agent.models import ModelGateway, StructuredResponse
 from pop_can.config import NonBlankStr, Settings
+from pop_can.monitoring import log_event
 from pop_can.playlist.models import (
     PlanningAction,
+    PlanningResult,
     PlaylistRequest,
     QueryPlan,
     StrictModel,
 )
 from pop_can.playlist.prompts import load_prompt
 from pop_can.playlist.ranking import variability_position
+
+logger = logging.getLogger(__name__)
 
 
 class InvalidQueryPlan(ValueError):
@@ -158,16 +167,54 @@ def target_query_count(request: PlaylistRequest, settings: Settings) -> int:
     return min(count, settings.query_plan_max_count)
 
 
-def normalize_text(text: str) -> str:
-    """Collapse the whitespace in a query to single spaces.
+def join_words(*parts: str) -> str:
+    """Join pieces of text into one string with single spaces between words.
 
     Args:
-        text: The query as the rewriter wrote it.
+        parts: Pieces of text; any whitespace inside them is collapsed.
 
     Returns:
-        The words of ``text`` separated by single spaces.
+        The words of every piece, in order, separated by one space.
     """
-    return " ".join(text.split())
+    return " ".join(" ".join(parts).split())
+
+
+def build_fallback_plan(request: PlaylistRequest, max_queries: int) -> QueryPlan:
+    """Plan the searches for a request without a model.
+
+    The queries come in this order: the theme; the theme with the moods, if the
+    request has any; the theme with the scenario, if it has one; the theme with
+    the moods and the scenario, if it has both. Two queries with the same
+    words, ignoring case, are one query, and the first is kept.
+    The plan is then cut to ``max_queries`` from the end, so the theme query is
+    always kept, and a repeated query never uses up one of the places.
+
+    Args:
+        request: The validated playlist request.
+        max_queries: Most queries to return; at least 1.
+
+    Returns:
+        The distinct queries, theme first, marked as a fallback plan. The
+        request is not changed.
+
+    Raises:
+        ValueError: If ``max_queries`` is less than 1.
+    """
+    if max_queries < 1:
+        raise ValueError(f"max_queries must be at least 1, got {max_queries}")
+
+    angles = [join_words(request.theme)]
+    if request.mood:
+        angles.append(join_words(request.theme, *request.mood))
+    if request.scenario:
+        angles.append(join_words(request.theme, request.scenario))
+    if request.mood and request.scenario:
+        angles.append(join_words(request.theme, *request.mood, request.scenario))
+
+    distinct: dict[str, str] = {}
+    for text in angles:
+        distinct.setdefault(text.casefold(), text)
+    return QueryPlan(queries=list(distinct.values())[:max_queries], fallback_used=True)
 
 
 def forbidden_terms(request: PlaylistRequest) -> list[str]:
@@ -215,7 +262,7 @@ def validate_query_plan(
         InvalidQueryPlan: If any rule is broken. The message does not quote the
             queries.
     """
-    texts = [normalize_text(query) for query in queries]
+    texts = [join_words(query) for query in queries]
     if len(texts) != count:
         raise InvalidQueryPlan(f"Expected {count} queries, got {len(texts)}.")
     if not all(texts):
@@ -529,3 +576,116 @@ class RequestGuard:
             state=json.dumps(request_fields(request), ensure_ascii=False),
             questions={self.prompt.name: self.prompt.question},
         )
+
+
+class QueryPlanUnavailable(Exception):
+    """Neither the rewriter nor the deterministic builder could make queries.
+
+    The message is fixed text and never contains the request.
+    """
+
+
+class RequestChecker(Protocol):
+    """What the planner needs from a guard: a verdict for a request."""
+
+    def check(self, request: PlaylistRequest) -> GuardVerdict:
+        """Decide whether a request may proceed.
+
+        Args:
+            request: The validated playlist request.
+
+        Returns:
+            The decision.
+
+        Raises:
+            GuardrailError: If no decision could be made.
+        """
+        ...
+
+
+class PlanningService:
+    """Decide whether a request may proceed and, if so, plan its searches.
+
+    One guard call per request. Only an allowed request reaches the rewriter,
+    which is called once. If the rewriter fails or returns an invalid plan, the
+    deterministic plan is used and marked as such: the request is already
+    allowed, so the fallback is safe. A rejection is a result, not an error.
+    """
+
+    def __init__(
+        self, guard: RequestChecker, rewriter: QueryRewriter, settings: Settings
+    ) -> None:
+        """Keep what planning needs.
+
+        Args:
+            guard: Decides whether the request may proceed.
+            rewriter: Rewrites an allowed request into queries.
+            settings: Settings that hold the query counts and limits.
+        """
+        self.guard = guard
+        self.rewriter = rewriter
+        self.settings = settings
+
+    def plan(self, request: PlaylistRequest) -> PlanningResult:
+        """Plan the searches for a request, or reject it.
+
+        Args:
+            request: The validated playlist request.
+
+        Returns:
+            A rejection with no plan, or an allowed result whose plan comes from
+            the rewriter or, marked ``fallback_used``, from the deterministic
+            builder.
+
+        Raises:
+            GuardrailError: If the guard could not decide. The request is
+                neither allowed nor rejected, and the rewriter is not called.
+            QueryPlanUnavailable: If the rewriter failed and the deterministic
+                plan could not be built either.
+        """
+        verdict = self.guard.check(request)
+        if verdict.action is PlanningAction.REJECT:
+            return PlanningResult(action=PlanningAction.REJECT)
+        return PlanningResult(
+            action=PlanningAction.ALLOW, query_plan=self.queries_for(request)
+        )
+
+    def queries_for(self, request: PlaylistRequest) -> QueryPlan:
+        """Get the search queries for an allowed request.
+
+        The rewriter's answer is checked by ``validate_query_plan``. Any failure
+        of the rewriter, whatever the provider raised, or of that check falls
+        back to the deterministic plan, and is logged by its type only, never its
+        text.
+
+        Args:
+            request: The validated playlist request.
+
+        Returns:
+            The checked rewritten plan, or the fallback plan.
+
+        Raises:
+            QueryPlanUnavailable: If the fallback plan cannot be built.
+        """
+        count = target_query_count(request, self.settings)
+        try:
+            response = self.rewriter.rewrite(request, count)
+            return validate_query_plan(
+                response.output.queries,
+                request,
+                count,
+                self.settings.query_plan_text_max_length,
+            )
+        except Exception as error:
+            log_event(
+                logger,
+                logging.WARNING,
+                "query_rewrite_failed",
+                error_type=type(error).__name__,
+            )
+        try:
+            return build_fallback_plan(request, self.settings.query_plan_max_count)
+        except ValueError as error:
+            raise QueryPlanUnavailable(
+                "No search queries could be made for the request."
+            ) from error

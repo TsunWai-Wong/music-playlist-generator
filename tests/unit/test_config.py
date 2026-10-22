@@ -33,6 +33,7 @@ PRODUCTION_ENV = {
     "ELASTICSEARCH_URL": "http://es.internal:9200",
     "DECIDER_URL": "http://decider.internal:8000",
     "GEMINI_API_KEY": GEMINI_API_KEY,
+    "QUERY_REWRITER_MODEL": "rewriter-model",
 }
 
 
@@ -526,6 +527,7 @@ def test_production_loads_when_every_required_value_is_set(
         ({"ELASTICSEARCH_URL": None}, "ELASTICSEARCH_URL must be set explicitly"),
         ({"GEMINI_API_KEY": None}, "GEMINI_API_KEY is required"),
         ({"DECIDER_URL": None}, "DECIDER_URL must be set explicitly"),
+        ({"QUERY_REWRITER_MODEL": None}, "QUERY_REWRITER_MODEL is required"),
     ],
 )
 def test_production_rejects_each_missing_requirement(
@@ -554,6 +556,7 @@ def test_production_error_reports_every_problem_at_once(
         "ELASTICSEARCH_URL",
         "DECIDER_URL",
         "GEMINI_API_KEY",
+        "QUERY_REWRITER_MODEL",
     ):
         assert name in message
 

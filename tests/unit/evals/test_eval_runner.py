@@ -35,7 +35,7 @@ from pop_can.playlist.models import (
     SongCandidate,
     SongSummary,
 )
-from pop_can.playlist.retrieval import join_words
+from pop_can.playlist.planning import join_words
 from tests.unit.playlist.test_evaluator import (
     FULL_ANSWERS,
     QUESTIONS,

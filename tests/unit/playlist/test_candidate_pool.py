@@ -726,12 +726,3 @@ def test_the_retriever_searches_the_plan_it_is_given() -> None:
         "a new beginning",
         "sunrise after a long night",
     ]
-
-
-def test_the_retriever_plans_the_fallback_queries_without_a_plan() -> None:
-    searcher = make_searcher()
-    settings = make_settings(query_plan_max_count=2)
-
-    make_retriever(searcher, settings).retrieve(make_request(settings))
-
-    assert [call["query"] for call in searcher.calls] == [THEME.text, MOOD.text]

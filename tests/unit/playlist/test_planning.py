@@ -5,6 +5,7 @@ call and answers from a list. The prompt file is loaded as it is committed, so a
 broken placeholder fails here and not in the middle of a long evaluation.
 """
 
+import logging
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -13,17 +14,24 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from pop_can.agent.models import StructuredResponse, Usage
+from pop_can.agent.providers.errors import StructuredOutputError
 from pop_can.agent.providers.gemini_provider import GeminiProvider
 from pop_can.config import Settings
 from pop_can.playlist import PlaylistRequest
-from pop_can.playlist.models import QueryPlan
+from pop_can.playlist.models import PlanningAction, PlanningResult, QueryPlan
 from pop_can.playlist.planning import (
+    GuardrailError,
+    GuardrailFailure,
+    GuardVerdict,
     InvalidQueryPlan,
     LlmQueryRewriter,
+    PlanningService,
+    QueryPlanUnavailable,
     RewrittenQueries,
+    build_fallback_plan,
     forbidden_terms,
+    join_words,
     load_rewriter_prompt,
-    normalize_text,
     target_query_count,
     validate_query_plan,
 )
@@ -156,7 +164,7 @@ def test_whitespace_is_normalised(settings: Settings) -> None:
     )
 
     assert plan.queries == ["starting over", "a new beginning"]
-    assert normalize_text(" a  b ") == "a b"
+    assert join_words(" a  b ") == "a b"
 
 
 @pytest.mark.parametrize("queries", [["one"], ["one", "two", "three"], []])
@@ -476,3 +484,234 @@ def test_the_rewriter_is_built_on_the_gemini_model_in_the_settings() -> None:
 
     assert isinstance(rewriter.gateway, GeminiProvider)
     assert rewriter.gateway.default_model == "rewriter-1"
+
+
+@dataclass
+class FakeGuard:
+    """Stand-in for a guard that returns or raises what it was told.
+
+    Attributes:
+        outcome: The verdict to return, or the error to raise.
+        requests: Every request it was asked about.
+    """
+
+    outcome: GuardVerdict | GuardrailError
+    requests: list[PlaylistRequest] = field(default_factory=list)
+
+    def check(self, request: PlaylistRequest) -> GuardVerdict:
+        """Record the request, then return or raise the outcome.
+
+        Args:
+            request: The playlist request.
+
+        Returns:
+            The verdict.
+        """
+        self.requests.append(request)
+        if isinstance(self.outcome, GuardrailError):
+            raise self.outcome
+        return self.outcome
+
+
+@dataclass
+class FakeRewriter:
+    """Stand-in for a rewriter that answers with queries or raises an error.
+
+    Attributes:
+        outcome: The queries to return, or the exception to raise.
+        calls: The request and count of every call.
+    """
+
+    outcome: list[str] | Exception
+    calls: list[tuple[PlaylistRequest, int]] = field(default_factory=list)
+
+    def rewrite(
+        self, request: PlaylistRequest, count: int
+    ) -> StructuredResponse[RewrittenQueries]:
+        """Record the call, then answer or raise.
+
+        Args:
+            request: The playlist request.
+            count: How many queries were asked for.
+
+        Returns:
+            The canned queries.
+        """
+        self.calls.append((request, count))
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        return StructuredResponse(
+            output=RewrittenQueries(queries=self.outcome),
+            model="fake-model",
+            usage=None,
+        )
+
+
+ALLOW = GuardVerdict(action=PlanningAction.ALLOW, allow_probability=0.9)
+REJECT = GuardVerdict(action=PlanningAction.REJECT, allow_probability=0.1)
+
+
+def make_service(
+    settings: Settings,
+    outcome: list[str] | Exception,
+    verdict: GuardVerdict | GuardrailError = ALLOW,
+) -> tuple[PlanningService, FakeGuard, FakeRewriter]:
+    """Build a planning service on fakes.
+
+    Args:
+        settings: The settings the service reads.
+        outcome: What the rewriter returns or raises.
+        verdict: What the guard returns or raises.
+
+    Returns:
+        The service, its guard and its rewriter.
+    """
+    guard, rewriter = FakeGuard(verdict), FakeRewriter(outcome)
+    return PlanningService(guard, rewriter, settings), guard, rewriter
+
+
+def test_an_allowed_request_gets_the_rewriters_plan(settings: Settings) -> None:
+    request = request_with(settings, variability=0.7)
+    queries = ["one", "two", "three", "four", "five"]
+    service, guard, rewriter = make_service(settings, queries)
+
+    result = service.plan(request)
+
+    assert result == PlanningResult(
+        action=PlanningAction.ALLOW, query_plan=QueryPlan(queries=queries)
+    )
+    assert result.query_plan is not None
+    assert result.query_plan.fallback_used is False
+    assert guard.requests == [request]
+    assert rewriter.calls == [(request, 5)]
+
+
+def test_a_rejected_request_never_reaches_the_rewriter(settings: Settings) -> None:
+    service, guard, rewriter = make_service(settings, ["a", "b"], REJECT)
+
+    result = service.plan(request_with(settings))
+
+    assert result == PlanningResult(action=PlanningAction.REJECT)
+    assert result.query_plan is None
+    assert len(guard.requests) == 1
+    assert rewriter.calls == []
+
+
+@pytest.mark.parametrize("retryable", [True, False])
+def test_a_guard_failure_is_raised_and_the_rewriter_is_not_called(
+    settings: Settings, retryable: bool
+) -> None:
+    error = GuardrailError(GuardrailFailure.UNAVAILABLE, retryable=retryable)
+    service, _, rewriter = make_service(settings, ["a", "b"], error)
+
+    with pytest.raises(GuardrailError) as caught:
+        service.plan(request_with(settings))
+
+    assert caught.value is error
+    assert rewriter.calls == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        RuntimeError("provider down"),
+        TimeoutError("took too long"),
+        StructuredOutputError("not json"),
+        ValueError("bad"),
+    ],
+    ids=["runtime", "timeout", "structured_output", "value"],
+)
+def test_a_rewriter_failure_uses_the_deterministic_plan(
+    settings: Settings, failure: Exception
+) -> None:
+    request = request_with(settings, mood=["calm"], scenario="studying")
+    service, _, rewriter = make_service(settings, failure)
+
+    result = service.plan(request)
+
+    expected = build_fallback_plan(request, settings.query_plan_max_count)
+    assert result.action is PlanningAction.ALLOW
+    assert result.query_plan == expected
+    assert result.query_plan is not None and result.query_plan.fallback_used is True
+    assert len(rewriter.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        ["only", "three", "queries"],
+        ["a", "b", "c", "d", "d"],
+        ["a", "b", "c", "d", ""],
+        ["a", "b", "c", "d", "x" * 1000],
+        ["a", "b", "c", "d", "songs like coldplay"],
+    ],
+    ids=["too_few", "repeated", "blank", "too_long", "names_an_artist"],
+)
+def test_an_invalid_answer_uses_the_deterministic_plan(
+    settings: Settings, answer: list[str]
+) -> None:
+    request = request_with(settings, variability=0.7, preferred_artists=["Coldplay"])
+    service, _, rewriter = make_service(settings, answer)
+
+    result = service.plan(request)
+
+    assert result.query_plan is not None
+    assert result.query_plan.fallback_used is True
+    assert result.query_plan.queries == ["starting over"]
+    assert len(rewriter.calls) == 1
+
+
+def test_the_fallback_plan_is_cut_to_the_largest_plan(settings: Settings) -> None:
+    capped = settings.model_copy(update={"query_plan_max_count": 2})
+    request = request_with(capped, mood=["calm"], scenario="studying")
+    service, _, _ = make_service(capped, RuntimeError("down"))
+
+    result = service.plan(request)
+
+    assert result.query_plan is not None
+    assert len(result.query_plan.queries) == 2
+
+
+def test_no_plan_at_all_is_an_error(settings: Settings) -> None:
+    broken = settings.model_copy(update={"query_plan_max_count": 0})
+    service, _, _ = make_service(broken, RuntimeError("down"))
+
+    with pytest.raises(QueryPlanUnavailable, match="No search queries"):
+        service.plan(request_with(settings))
+
+
+def test_a_fallback_is_logged_by_error_type_only(
+    settings: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    secret = "provider said: secret theme"
+    service, _, _ = make_service(settings, RuntimeError(secret))
+
+    with caplog.at_level(logging.WARNING, logger="pop_can.playlist.planning"):
+        service.plan(request_with(settings, theme="secret theme"))
+
+    [record] = caplog.records
+    assert record.getMessage() == "query_rewrite_failed"
+    assert record.__dict__["fields"] == {"error_type": "RuntimeError"}
+    assert secret not in caplog.text
+    assert "secret theme" not in caplog.text
+
+
+def test_a_valid_plan_logs_nothing(
+    settings: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    service, _, _ = make_service(settings, ["a", "b", "c", "d"])
+
+    with caplog.at_level(logging.WARNING, logger="pop_can.playlist.planning"):
+        service.plan(request_with(settings))
+
+    assert caplog.records == []
+
+
+def test_the_request_is_not_changed_by_planning(settings: Settings) -> None:
+    request = request_with(settings, preferred_artists=["Coldplay"])
+    before = request.model_dump()
+    service, _, _ = make_service(settings, ["a", "b", "c", "d"])
+
+    service.plan(request)
+
+    assert request.model_dump() == before

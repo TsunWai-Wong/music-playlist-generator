@@ -1,11 +1,8 @@
 """Turn a playlist request into a bounded pool of candidate songs.
 
 A request is searched from several angles at once, so a query plan holds a few
-search texts (a ``QueryPlan``). The rewriter writes them; when it is unavailable,
-``build_fallback_plan`` creates them deterministically, without a model: the
-theme alone, the theme with its moods, the theme with its scenario, and the
-theme with both. An angle the request has no words for is left out rather than
-invented.
+search texts (a ``QueryPlan``, made by ``pop_can.playlist.planning``). Retrieval
+runs the plan it is given and never makes one.
 
 Preferred artists do not change what is searched for. ``retrieval_queries``
 gives every query the request's preferred artists so that the search can lift
@@ -47,56 +44,6 @@ from pop_can.search.text_search import TextSearch
 from pop_can.search.vector_search import VectorSearch
 
 QueryResult = tuple[RetrievalQuery, Sequence[SongCandidate]]
-
-
-def join_words(*parts: str) -> str:
-    """Join pieces of text into one string with single spaces between words.
-
-    Args:
-        parts: Pieces of text; any whitespace inside them is collapsed.
-
-    Returns:
-        The words of every piece, in order, separated by one space.
-    """
-    return " ".join(" ".join(parts).split())
-
-
-def build_fallback_plan(request: PlaylistRequest, max_queries: int) -> QueryPlan:
-    """Plan the searches for a request without a model.
-
-    The queries come in this order: the theme; the theme with the moods, if the
-    request has any; the theme with the scenario, if it has one; the theme with
-    the moods and the scenario, if it has both. Two queries with the same
-    words, ignoring case, are one query, and the first is kept.
-    The plan is then cut to ``max_queries`` from the end, so the theme query is
-    always kept, and a repeated query never uses up one of the places.
-
-    Args:
-        request: The validated playlist request.
-        max_queries: Most queries to return; at least 1.
-
-    Returns:
-        The distinct queries, theme first, marked as a fallback plan. The
-        request is not changed.
-
-    Raises:
-        ValueError: If ``max_queries`` is less than 1.
-    """
-    if max_queries < 1:
-        raise ValueError(f"max_queries must be at least 1, got {max_queries}")
-
-    angles = [join_words(request.theme)]
-    if request.mood:
-        angles.append(join_words(request.theme, *request.mood))
-    if request.scenario:
-        angles.append(join_words(request.theme, request.scenario))
-    if request.mood and request.scenario:
-        angles.append(join_words(request.theme, *request.mood, request.scenario))
-
-    distinct: dict[str, str] = {}
-    for text in angles:
-        distinct.setdefault(text.casefold(), text)
-    return QueryPlan(queries=list(distinct.values())[:max_queries], fallback_used=True)
 
 
 def retrieval_queries(
@@ -358,7 +305,7 @@ class CandidateRetriever:
         return cls(searcher, SongRepository(database), settings)
 
     def retrieve(
-        self, request: PlaylistRequest, plan: QueryPlan | None = None
+        self, request: PlaylistRequest, plan: QueryPlan
     ) -> list[SongCandidate]:
         """Retrieve the candidate pool for a request.
 
@@ -368,15 +315,12 @@ class CandidateRetriever:
 
         Args:
             request: The validated playlist request.
-            plan: The search texts to run. Without one, the deterministic
-                fallback plan (see ``build_fallback_plan``) is used.
+            plan: The search texts to run.
 
         Returns:
             At most ``candidate_pool_max`` candidates, every query's best
             results first.
         """
-        if plan is None:
-            plan = build_fallback_plan(request, self.settings.query_plan_max_count)
         pool = build_candidate_pool(request, plan, self.searcher, self.settings)
         for candidate in pool:
             if all(hit.signals.text_rank is None for hit in candidate.hits):
