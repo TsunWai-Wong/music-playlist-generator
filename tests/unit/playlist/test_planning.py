@@ -597,6 +597,37 @@ def test_a_rejected_request_never_reaches_the_rewriter(settings: Settings) -> No
     assert rewriter.calls == []
 
 
+def test_without_a_rewriter_the_plan_is_the_deterministic_one(
+    settings: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Rewriting off: the request is still checked, then planned by code alone."""
+    request = request_with(settings, mood=["calm"], scenario="studying")
+    guard = FakeGuard(ALLOW)
+    service = PlanningService(guard, None, settings)
+    caplog.set_level("WARNING")
+
+    result = service.plan(request)
+
+    expected = build_fallback_plan(request, settings.query_plan_max_count)
+    assert result == PlanningResult(action=PlanningAction.ALLOW, query_plan=expected)
+    assert expected.fallback_used is True
+    assert guard.requests == [request]
+    assert "query_rewrite_failed" not in caplog.text
+
+
+def test_without_a_rewriter_a_rejected_request_is_still_rejected(
+    settings: Settings,
+) -> None:
+    """Turning rewriting off does not switch the guardrail off."""
+    guard = FakeGuard(REJECT)
+    service = PlanningService(guard, None, settings)
+
+    result = service.plan(request_with(settings))
+
+    assert result == PlanningResult(action=PlanningAction.REJECT)
+    assert len(guard.requests) == 1
+
+
 @pytest.mark.parametrize("retryable", [True, False])
 def test_a_guard_failure_is_raised_and_the_rewriter_is_not_called(
     settings: Settings, retryable: bool

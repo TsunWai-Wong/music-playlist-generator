@@ -142,6 +142,15 @@ embedding_timeout_seconds = 60
 # later ones above this number.
 query_plan_max_count = 6
 
+# Whether the planner asks a language model (QUERY_REWRITER_MODEL in .env) to
+# rewrite a request into search queries. Off, the queries are made by code from
+# the request's own words (the theme; the theme with the moods; the theme with
+# the scenario; all three), no model is called, and the rewriter settings below
+# are unused. Off because, on 500 test requests, the rewritten queries found the
+# right song 10 to 12 points less often than these. Set it to true, or set
+# QUERY_REWRITING_ENABLED=true in the environment, to try the rewriter.
+query_rewriting_enabled = false
+
 # How many queries the rewriter must return: the first for a request with the
 # lowest variability, the second for the highest, and in proportion in between.
 # The count never falls as variability rises and never exceeds

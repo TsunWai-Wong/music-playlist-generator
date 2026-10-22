@@ -778,7 +778,7 @@ def test_the_standard_workflow_plans_first_and_shares_one_planner(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The guardrail uses the evaluator's decider; every attempt shares the planner."""
-    world = World()
+    world = World(query_rewriting_enabled=True)
     evaluator = SongEvaluator(world.decider, load_questions(), world.settings)
     rewriter = FakeRewriter(["one", "two", "three", "four"])
     monkeypatch.setattr(
@@ -804,3 +804,30 @@ def test_the_standard_workflow_plans_first_and_shares_one_planner(
     assert isinstance(planner.guard, RequestGuard)
     assert planner.guard.decider is evaluator.decider
     assert planner.settings is world.settings
+
+
+def test_the_standard_workflow_has_no_rewriter_while_rewriting_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Off by default: the rewriter is never built, so no model is needed."""
+    world = World()
+    evaluator = SongEvaluator(world.decider, load_questions(), world.settings)
+    monkeypatch.setattr(
+        CandidateRetriever, "from_settings", classmethod(lambda cls, s: world.retriever)
+    )
+    monkeypatch.setattr(
+        SongEvaluator, "from_settings", classmethod(lambda cls, s: evaluator)
+    )
+
+    def fail(cls: type[LlmQueryRewriter], settings: Settings) -> LlmQueryRewriter:
+        raise AssertionError("the rewriter must not be built while rewriting is off")
+
+    monkeypatch.setattr(LlmQueryRewriter, "from_settings", classmethod(fail))
+
+    workflow = PlaylistWorkflow.from_settings(world.settings)
+
+    planner = workflow.attempts[0][0]
+    assert isinstance(planner, PlanStage)
+    assert isinstance(planner.planner, PlanningService)
+    assert planner.planner.rewriter is None
+    assert world.settings.query_rewriting_enabled is False

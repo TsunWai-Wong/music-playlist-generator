@@ -173,6 +173,10 @@ class Settings(BaseSettings):
         query_plan_max_count: Most search queries in one plan, whoever writes
             them. When the deterministic builder would give more, the later
             ones are dropped and the theme query is always kept.
+        query_rewriting_enabled: Whether the planner asks a language model to
+            rewrite a request into search queries. Off, the queries are made by
+            code from the request's own words, with no model call, and the
+            rewriter settings are unused.
         query_plan_count_at_min_variability: How many queries the rewriter must
             return for a request with the lowest variability. At least 1 and at
             most ``query_plan_count_at_max_variability``.
@@ -182,8 +186,9 @@ class Settings(BaseSettings):
             variability range. At most ``query_plan_max_count``.
         query_plan_text_max_length: Longest rewritten query, in characters.
         query_rewriter_model: Gemini model that rewrites a request into search
-            queries. ``None`` until one is chosen; the workflow needs it, and
-            production requires it.
+            queries. ``None`` until one is chosen; needed only while
+            ``query_rewriting_enabled`` is true, and production then requires
+            it.
         query_rewriter_timeout_seconds: Longest to wait for the rewriter's
             answer, in seconds.
         query_guard_allow_threshold: Lowest probability, from 0 to 1, that the
@@ -292,6 +297,7 @@ class Settings(BaseSettings):
     embedding_timeout_seconds: float = Field(gt=0, allow_inf_nan=False)
 
     query_plan_max_count: int = Field(ge=1)
+    query_rewriting_enabled: bool
     query_plan_count_at_min_variability: int = Field(ge=1)
     query_plan_count_at_max_variability: int = Field(ge=1)
     query_plan_text_max_length: int = Field(ge=1)
@@ -488,8 +494,9 @@ class Settings(BaseSettings):
         environment variables involved and never their values. The rules are:
         ``DATABASE_URL`` is set, ``ELASTICSEARCH_URL`` is set explicitly rather
         than defaulted to localhost, ``DECIDER_URL`` is set explicitly,
-        ``GEMINI_API_KEY`` is set, and ``QUERY_REWRITER_MODEL`` is set, which
-        the workflow's rewriter needs.
+        ``GEMINI_API_KEY`` is set, and, while ``query_rewriting_enabled`` is
+        true, ``QUERY_REWRITER_MODEL`` is set, which the workflow's rewriter
+        needs.
 
         Returns:
             The validated settings.
@@ -510,8 +517,10 @@ class Settings(BaseSettings):
             problems.append("DECIDER_URL must be set explicitly")
         if self.gemini_api_key is None:
             problems.append("GEMINI_API_KEY is required")
-        if self.query_rewriter_model is None:
-            problems.append("QUERY_REWRITER_MODEL is required")
+        if self.query_rewriting_enabled and self.query_rewriter_model is None:
+            problems.append(
+                "QUERY_REWRITER_MODEL is required while QUERY_REWRITING_ENABLED is true"
+            )
 
         if problems:
             raise ValueError("Invalid production configuration: " + "; ".join(problems))

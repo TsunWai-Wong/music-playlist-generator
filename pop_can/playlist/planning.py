@@ -609,17 +609,22 @@ class PlanningService:
     One guard call per request. Only an allowed request reaches the rewriter,
     which is called once. If the rewriter fails or returns an invalid plan, the
     deterministic plan is used and marked as such: the request is already
-    allowed, so the fallback is safe. A rejection is a result, not an error.
+    allowed, so the fallback is safe. Without a rewriter the deterministic plan
+    is used at once, with no model call. A rejection is a result, not an error.
     """
 
     def __init__(
-        self, guard: RequestChecker, rewriter: QueryRewriter, settings: Settings
+        self,
+        guard: RequestChecker,
+        rewriter: QueryRewriter | None,
+        settings: Settings,
     ) -> None:
         """Keep what planning needs.
 
         Args:
             guard: Decides whether the request may proceed.
-            rewriter: Rewrites an allowed request into queries.
+            rewriter: Rewrites an allowed request into queries, or ``None`` to
+                plan every request with the deterministic builder.
             settings: Settings that hold the query counts and limits.
         """
         self.guard = guard
@@ -635,7 +640,7 @@ class PlanningService:
         Returns:
             A rejection with no plan, or an allowed result whose plan comes from
             the rewriter or, marked ``fallback_used``, from the deterministic
-            builder.
+            builder (which is also the plan when there is no rewriter).
 
         Raises:
             GuardrailError: If the guard could not decide. The request is
@@ -656,7 +661,8 @@ class PlanningService:
         The rewriter's answer is checked by ``validate_query_plan``. Any failure
         of the rewriter, whatever the provider raised, or of that check falls
         back to the deterministic plan, and is logged by its type only, never its
-        text.
+        text. Without a rewriter the deterministic plan is returned at once and
+        nothing is logged.
 
         Args:
             request: The validated playlist request.
@@ -667,22 +673,23 @@ class PlanningService:
         Raises:
             QueryPlanUnavailable: If the fallback plan cannot be built.
         """
-        count = target_query_count(request, self.settings)
-        try:
-            response = self.rewriter.rewrite(request, count)
-            return validate_query_plan(
-                response.output.queries,
-                request,
-                count,
-                self.settings.query_plan_text_max_length,
-            )
-        except Exception as error:
-            log_event(
-                logger,
-                logging.WARNING,
-                "query_rewrite_failed",
-                error_type=type(error).__name__,
-            )
+        if self.rewriter is not None:
+            count = target_query_count(request, self.settings)
+            try:
+                response = self.rewriter.rewrite(request, count)
+                return validate_query_plan(
+                    response.output.queries,
+                    request,
+                    count,
+                    self.settings.query_plan_text_max_length,
+                )
+            except Exception as error:
+                log_event(
+                    logger,
+                    logging.WARNING,
+                    "query_rewrite_failed",
+                    error_type=type(error).__name__,
+                )
         try:
             return build_fallback_plan(request, self.settings.query_plan_max_count)
         except ValueError as error:

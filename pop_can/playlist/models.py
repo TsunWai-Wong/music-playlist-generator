@@ -395,7 +395,8 @@ class QueryPlan(StrictModel):
     Attributes:
         queries: The search texts, in the order they are run. At least one.
         fallback_used: Whether the queries come from the deterministic builder
-            because the rewriter was unavailable or its answer was invalid.
+            because the rewriter was unavailable or its answer was invalid, or
+            because rewriting is off.
     """
 
     queries: list[NonBlankStr] = Field(min_length=1)

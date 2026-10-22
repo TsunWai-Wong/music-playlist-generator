@@ -177,7 +177,8 @@ class PlaylistWorkflow:
 
         Loads the embedding model, so build one workflow and reuse it. Every
         attempt shares the retriever, the planner and the decider connection,
-        which the guardrail and the song evaluator both use.
+        which the guardrail and the song evaluator both use. The planner has a
+        query rewriter only while ``settings.query_rewriting_enabled`` is true.
 
         Args:
             settings: The application settings.
@@ -187,14 +188,19 @@ class PlaylistWorkflow:
             validator.
 
         Raises:
-            ValueError: If the Gemini API key or ``QUERY_REWRITER_MODEL`` is
-                not set, which the rewriter needs.
+            ValueError: If query rewriting is enabled and the Gemini API key or
+                ``QUERY_REWRITER_MODEL`` is not set, which the rewriter needs.
         """
         retriever = CandidateRetriever.from_settings(settings)
         evaluator = SongEvaluator.from_settings(settings)
+        rewriter = (
+            LlmQueryRewriter.from_settings(settings)
+            if settings.query_rewriting_enabled
+            else None
+        )
         planner = PlanningService(
             RequestGuard(evaluator.decider, load_guardrail_prompt(), settings),
-            LlmQueryRewriter.from_settings(settings),
+            rewriter,
             settings,
         )
 

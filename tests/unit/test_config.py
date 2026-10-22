@@ -33,7 +33,6 @@ PRODUCTION_ENV = {
     "ELASTICSEARCH_URL": "http://es.internal:9200",
     "DECIDER_URL": "http://decider.internal:8000",
     "GEMINI_API_KEY": GEMINI_API_KEY,
-    "QUERY_REWRITER_MODEL": "rewriter-model",
 }
 
 
@@ -85,6 +84,7 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.evaluator_max_workers == 4
     assert settings.composer_model is None
     assert settings.query_rewriter_model is None
+    assert settings.query_rewriting_enabled is False
     assert settings.gemini_api_key is None
     assert settings.candidate_pool_min == 30
     assert settings.candidate_pool_max == 100
@@ -215,6 +215,8 @@ def test_defaults_load_from_an_empty_environment() -> None:
             "http://proxy:8080/v1",
         ),
         ("QUERY_PLAN_MAX_COUNT", "8", "query_plan_max_count", 8),
+        ("QUERY_REWRITING_ENABLED", "true", "query_rewriting_enabled", True),
+        ("QUERY_REWRITING_ENABLED", "false", "query_rewriting_enabled", False),
         (
             "QUERY_PLAN_COUNT_AT_MIN_VARIABILITY",
             "1",
@@ -544,7 +546,6 @@ def test_production_loads_when_every_required_value_is_set(
         ({"ELASTICSEARCH_URL": None}, "ELASTICSEARCH_URL must be set explicitly"),
         ({"GEMINI_API_KEY": None}, "GEMINI_API_KEY is required"),
         ({"DECIDER_URL": None}, "DECIDER_URL must be set explicitly"),
-        ({"QUERY_REWRITER_MODEL": None}, "QUERY_REWRITER_MODEL is required"),
     ],
 )
 def test_production_rejects_each_missing_requirement(
@@ -559,12 +560,44 @@ def test_production_rejects_each_missing_requirement(
         load_settings(monkeypatch, env)
 
 
+def test_production_does_not_need_a_rewriter_model_while_rewriting_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The model is only required once query rewriting is turned on."""
+    settings = load_settings(monkeypatch, dict(PRODUCTION_ENV))
+
+    assert settings.query_rewriting_enabled is False
+    assert settings.query_rewriter_model is None
+
+
+def test_production_with_rewriting_on_needs_a_rewriter_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Turning rewriting on without a model is rejected by name."""
+    env: dict[str, str | None] = {**PRODUCTION_ENV, "QUERY_REWRITING_ENABLED": "true"}
+
+    with pytest.raises(
+        ValidationError,
+        match="QUERY_REWRITER_MODEL is required while QUERY_REWRITING_ENABLED is true",
+    ):
+        load_settings(monkeypatch, env)
+
+    settings = load_settings(
+        monkeypatch, {**env, "QUERY_REWRITER_MODEL": "rewriter-model"}
+    )
+    assert settings.query_rewriting_enabled is True
+    assert settings.query_rewriter_model == "rewriter-model"
+
+
 def test_production_error_reports_every_problem_at_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An operator sees all missing production values in a single error."""
     with pytest.raises(ValidationError) as error:
-        load_settings(monkeypatch, {"APP_ENV": "production"})
+        load_settings(
+            monkeypatch,
+            {"APP_ENV": "production", "QUERY_REWRITING_ENABLED": "true"},
+        )
 
     message = str(error.value)
     assert "Invalid production configuration" in message
