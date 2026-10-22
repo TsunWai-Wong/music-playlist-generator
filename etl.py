@@ -1,11 +1,12 @@
 import argparse
+import sys
 
 from dotenv import load_dotenv
 
 from pop_can.etl.etl_logging import setup_logging
 
 
-def main() -> None:
+def main() -> int:
     load_dotenv()
     setup_logging()
 
@@ -20,6 +21,16 @@ def main() -> None:
             "transform: curate raw rows; embed: vectorise curated songs and "
             "refresh their hubness; "
             "all: fetch then transform (default)"
+        ),
+    )
+    parser.add_argument(
+        "--embedder",
+        choices=["local", "gemini"],
+        default="local",
+        help=(
+            "which model the embed command uses: local is EmbeddingGemma into "
+            "curated.song_embeddings; gemini is the Gemini model of EMBEDDING_MODEL "
+            "into curated.song_embeddings_3072"
         ),
     )
     args = parser.parse_args()
@@ -37,15 +48,52 @@ def main() -> None:
 
         DataTransformer().run()
     elif args.command == "embed":
-        from pop_can.config import Settings
-        from pop_can.etl.song_embedder import SongEmbedder
-
-        SongEmbedder(hubness_neighbours=Settings().hubness_neighbours).run()
+        return embed(args.embedder)
     else:
         from pop_can.etl.pipeline import ETLPipeline
 
         ETLPipeline().run()
+    return 0
+
+
+def embed(embedder: str) -> int:
+    """Run the embed stage with the chosen model.
+
+    Args:
+        embedder: ``local`` for the local model, ``gemini`` for the Gemini API.
+
+    Returns:
+        The exit code: 0 when every song has a vector, 1 when the Gemini API's rate
+        limit or the key's credits stopped the run (songs already stored are kept,
+        so running the command again carries on), 2 when the Gemini key or model is
+        not set.
+    """
+    from pop_can.config import Settings
+    from pop_can.etl.song_embedder import SongEmbedder, build_gemini_song_embedder
+    from pop_can.search.gemini_embedder import QuotaExhausted
+
+    settings = Settings()
+    if embedder == "local":
+        SongEmbedder(hubness_neighbours=settings.hubness_neighbours).run()
+        return 0
+    try:
+        stage = build_gemini_song_embedder(settings)
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 2
+    try:
+        stage.run()
+    except QuotaExhausted as error:
+        print(
+            f"Stopped: {error}\n"
+            "The songs embedded so far are stored. Run the command again after the "
+            "limit resets or the credits are added, or with another GEMINI_API_KEY, "
+            "to carry on.",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

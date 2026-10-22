@@ -92,6 +92,9 @@ class Settings(BaseSettings):
             playlist and embeds text.
         embedding_model: Gemini model that embeds text, for example
             ``gemini-embedding-2``; ``None`` until one is chosen.
+        openai_api_key: API key for the OpenAI API, used to try OpenAI's
+            embedding models; ``None`` until one is set.
+        openai_base_url: Base URL of the OpenAI API.
         candidate_pool_min: Smallest candidate pool worth evaluating.
         candidate_pool_max: Largest candidate pool sent to evaluation.
         revision_limit: Extra attempts allowed after the validator rejects a
@@ -154,13 +157,19 @@ class Settings(BaseSettings):
         hubness_neighbours: How many of its nearest songs a song's hubness
             averages over.
         embedding_dimensions: Length of each vector the Gemini embedding model
-            returns, from 128 to 3072. It must equal the size of the vector
-            column in the database to store the vectors there.
+            returns, from 128 to 3072; 3072 is the model's own length. It must
+            equal the size of the vector column of the table the vectors are
+            stored in (``curated.song_embeddings_3072``).
         embedding_batch_size: How many texts are embedded in one request.
         embedding_max_attempts: Most times to embed one batch when the API is
             rate limited, counting the first; 1 never asks again.
         embedding_retry_wait_seconds: Wait before asking again after a rate
             limit that names no wait of its own, in seconds.
+        embedding_max_wait_seconds: Longest wait accepted when the Gemini
+            embeddings API is rate limited, in seconds. A limit that asks for
+            more (a per-day quota) stops the run instead, to be run again later.
+        embedding_timeout_seconds: Longest to wait for one request to the OpenAI
+            embeddings API, in seconds.
         query_plan_max_count: Most search queries in one plan, whoever writes
             them. When the deterministic builder would give more, the later
             ones are dropped and the theme query is always kept.
@@ -239,6 +248,8 @@ class Settings(BaseSettings):
     query_rewriter_model: NonBlankStr | None = None
     gemini_api_key: SecretStr | None = None
     embedding_model: NonBlankStr | None = None
+    openai_api_key: SecretStr | None = None
+    openai_base_url: NonBlankStr = "https://api.openai.com/v1"
 
     candidate_pool_min: int = Field(ge=1)
     candidate_pool_max: int = Field(ge=1)
@@ -277,6 +288,8 @@ class Settings(BaseSettings):
     embedding_batch_size: int = Field(ge=1)
     embedding_max_attempts: int = Field(ge=1)
     embedding_retry_wait_seconds: float = Field(gt=0, allow_inf_nan=False)
+    embedding_max_wait_seconds: float = Field(gt=0, allow_inf_nan=False)
+    embedding_timeout_seconds: float = Field(gt=0, allow_inf_nan=False)
 
     query_plan_max_count: int = Field(ge=1)
     query_plan_count_at_min_variability: int = Field(ge=1)

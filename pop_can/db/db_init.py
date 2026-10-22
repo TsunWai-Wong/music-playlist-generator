@@ -308,6 +308,35 @@ def create_song_embeddings_table() -> None:
             )
 
 
+def create_song_embeddings_3072_table() -> None:
+    """Create ``curated.song_embeddings_3072``: vectors of 3072 numbers.
+
+    ``curated.song_embeddings`` holds 768 numbers per vector, so a model whose own
+    length is 3072 (Gemini Embedding 2) needs a column of its own. The columns,
+    the key and the meaning of ``source_sha`` and ``hubness`` are the same.
+
+    There is no index: pgvector cannot index a ``vector`` column of more than
+    2,000 numbers, and an exact scan over a few thousand songs is fast. References
+    ``curated.songs``, so create that first (see :func:`init_db`).
+    """
+    with Database() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS curated.song_embeddings_3072 (
+                    song_id     INTEGER NOT NULL REFERENCES curated.songs(id) ON DELETE CASCADE,
+                    model_name  VARCHAR NOT NULL,
+                    embedding   VECTOR(3072) NOT NULL,
+                    source_sha  BYTEA NOT NULL,
+                    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    batch_id    INTEGER,
+                    hubness     REAL,
+                    PRIMARY KEY (song_id, model_name)
+                )
+                """
+            )
+
+
 def init_db() -> None:
     """Create the schemas and all tables in dependency order."""
     create_etl_runs_table()
@@ -326,6 +355,7 @@ def init_db() -> None:
     create_curated_chinese_chart_issues_table()
     create_curated_chinese_chart_items_table()
     create_song_embeddings_table()
+    create_song_embeddings_3072_table()
 
 
 if __name__ == "__main__":

@@ -116,15 +116,25 @@ hubness_neighbours = 10
 
 # Embedding with the Gemini API (the model is EMBEDDING_MODEL in .env, the key
 # GEMINI_API_KEY). embedding_dimensions is the length of each vector, from 128 to
-# 3072; 768 matches the vector column in the database. A request embeds
+# 3072; 3072 is the model's own length and the size of the vector column of
+# curated.song_embeddings_3072, where the vectors are stored. A request embeds
 # embedding_batch_size texts. When the API says the quota is used up, it is asked
 # again after the wait it names, or after embedding_retry_wait_seconds if it
 # names none, up to embedding_max_attempts times in a row. The free tier's limits
 # are not published: the batch size is a starting value, not tuned.
-embedding_dimensions = 768
+embedding_dimensions = 3072
 embedding_batch_size = 16
 embedding_max_attempts = 5
 embedding_retry_wait_seconds = 60
+
+# A rate limit that asks for a wait longer than this, in seconds, stops the run
+# (a daily quota would ask for hours) instead of sleeping through it. Rerun the
+# command later, or with another key; songs already stored are kept.
+embedding_max_wait_seconds = 300
+
+# Longest to wait for one request to the OpenAI embeddings API (OPENAI_API_KEY in
+# .env), in seconds. A request holds embedding_batch_size texts. Starting value.
+embedding_timeout_seconds = 60
 
 # Most search queries in one plan, whoever writes them. The deterministic
 # builder makes at most four (the theme alone, with the moods, with the scenario,

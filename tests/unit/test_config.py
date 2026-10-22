@@ -109,10 +109,14 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.vector_hubness_penalty == 0.25
     assert settings.hubness_neighbours == 10
     assert settings.embedding_model is None
-    assert settings.embedding_dimensions == 768
+    assert settings.embedding_dimensions == 3072
     assert settings.embedding_batch_size == 16
     assert settings.embedding_max_attempts == 5
     assert settings.embedding_retry_wait_seconds == 60
+    assert settings.embedding_max_wait_seconds == 300
+    assert settings.embedding_timeout_seconds == 60
+    assert settings.openai_api_key is None
+    assert settings.openai_base_url == "https://api.openai.com/v1"
     assert settings.query_plan_max_count == 6
     assert settings.query_plan_count_at_min_variability == 2
     assert settings.query_plan_count_at_max_variability == 6
@@ -202,6 +206,14 @@ def test_defaults_load_from_an_empty_environment() -> None:
         ("EMBEDDING_BATCH_SIZE", "4", "embedding_batch_size", 4),
         ("EMBEDDING_MAX_ATTEMPTS", "1", "embedding_max_attempts", 1),
         ("EMBEDDING_RETRY_WAIT_SECONDS", "0.5", "embedding_retry_wait_seconds", 0.5),
+        ("EMBEDDING_MAX_WAIT_SECONDS", "90", "embedding_max_wait_seconds", 90.0),
+        ("EMBEDDING_TIMEOUT_SECONDS", "15", "embedding_timeout_seconds", 15.0),
+        (
+            "OPENAI_BASE_URL",
+            "http://proxy:8080/v1",
+            "openai_base_url",
+            "http://proxy:8080/v1",
+        ),
         ("QUERY_PLAN_MAX_COUNT", "8", "query_plan_max_count", 8),
         (
             "QUERY_PLAN_COUNT_AT_MIN_VARIABILITY",
@@ -395,6 +407,11 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
         ({"VECTOR_HUBNESS_PENALTY": "-0.1"}, "vector_hubness_penalty"),
         ({"VECTOR_HUBNESS_PENALTY": "nan"}, "vector_hubness_penalty"),
         ({"HUBNESS_NEIGHBOURS": "0"}, "hubness_neighbours"),
+        ({"EMBEDDING_MAX_WAIT_SECONDS": "0"}, "embedding_max_wait_seconds"),
+        ({"EMBEDDING_MAX_WAIT_SECONDS": "nan"}, "embedding_max_wait_seconds"),
+        ({"EMBEDDING_TIMEOUT_SECONDS": "0"}, "embedding_timeout_seconds"),
+        ({"EMBEDDING_TIMEOUT_SECONDS": "nan"}, "embedding_timeout_seconds"),
+        ({"OPENAI_BASE_URL": "  "}, "openai_base_url"),
         ({"QUERY_PLAN_MAX_COUNT": "0"}, "query_plan_max_count"),
         (
             {"QUERY_PLAN_COUNT_AT_MIN_VARIABILITY": "0"},
@@ -797,7 +814,12 @@ def test_env_example_contains_no_secret_values() -> None:
         if "SecretStr" in str(field.annotation)
     }
 
-    assert secret_names == {"DATABASE_URL", "GEMINI_API_KEY", "DECIDER_API_KEY"}
+    assert secret_names == {
+        "DATABASE_URL",
+        "GEMINI_API_KEY",
+        "DECIDER_API_KEY",
+        "OPENAI_API_KEY",
+    }
     for name in secret_names:
         assert entries[name] == ""
 
