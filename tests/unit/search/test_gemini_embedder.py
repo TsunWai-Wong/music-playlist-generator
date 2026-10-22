@@ -315,3 +315,17 @@ def test_the_embedder_takes_its_model_length_and_limits_from_the_settings() -> N
     assert embedder._max_attempts == 4
     assert embedder._retry_wait_seconds == 9
     assert embedder._max_wait_seconds == 77
+
+
+def test_a_query_is_embedded_with_the_query_prefix_and_comes_back_as_one_vector() -> (
+    None
+):
+    models = FakeModels(answer([0.25, 0.75]))
+
+    vector = make_embedder(models).encode("a quiet song")
+
+    [request] = models.requests
+    assert [content.parts[0].text for content in request["contents"]] == [
+        "task: search result | query: a quiet song"
+    ]
+    assert vector == [0.25, 0.75]

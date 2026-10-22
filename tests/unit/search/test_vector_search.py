@@ -543,3 +543,37 @@ def test_the_penalty_is_reported_as_a_boost_and_leaves_the_cosine_score_alone() 
 
     assert candidate.signals.semantic_score == 0.6
     assert candidate.signals.semantic_boost == -0.05
+
+
+def test_another_table_and_model_are_searched_when_asked_for() -> None:
+    session = FakeSession([])
+    vector_search = VectorSearch(
+        cast(Embedder, FakeEmbedder()),
+        NO_HUBNESS_PENALTY,
+        cast(Database, FakeDatabase(session)),
+        table="curated.song_embeddings_3072",
+        model_name="gemini-test",
+    )
+
+    vector_search.search(QUERY, num_results=NUM_RESULTS)
+
+    [statement] = session.statements
+    [params] = session.params
+    assert "FROM curated.song_embeddings_3072 e" in statement
+    assert not re.search(r"curated\.song_embeddings\b(?!_)", statement)
+    assert params["model_name"] == "gemini-test"
+
+
+def test_the_default_search_is_the_local_models_table() -> None:
+    statement, params = run_search()
+
+    assert "FROM curated.song_embeddings e" in statement
+    assert params["model_name"] == MODEL_NAME
+
+
+@pytest.mark.parametrize("table", ["songs", "curated.songs; DROP TABLE x", "A.b", ""])
+def test_a_table_that_is_not_a_plain_name_is_refused(table: str) -> None:
+    with pytest.raises(ValueError, match="not a plain schema.table name"):
+        VectorSearch(cast(Embedder, FakeEmbedder()), NO_HUBNESS_PENALTY, table=table)
+    with pytest.raises(ValueError, match="not a plain schema.table name"):
+        build_nearest_songs_sql(False, False, table=table)

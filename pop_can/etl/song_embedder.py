@@ -1,13 +1,13 @@
 import hashlib
 import logging
-import re
 
 from pop_can.config import Settings
 from pop_can.etl.base import ETLStage
 from pop_can.etl.etl_logging import log_event
 from pop_can.search.embedder import DOCUMENT_PROMPT, MODEL_NAME, Embedder
 from pop_can.search.gemini_embedder import GeminiEmbedder
-from pop_can.search.vector_search import to_pgvector
+from pop_can.search.utils import check_table_name
+from pop_can.search.vector_search import DEFAULT_TABLE, to_pgvector
 
 logger = logging.getLogger("etl.embed")
 
@@ -15,29 +15,7 @@ logger = logging.getLogger("etl.embed")
 # rather than at the end: a crash three hours in keeps everything already done.
 BATCH_SIZE = 16
 
-DEFAULT_TABLE = "curated.song_embeddings"
 GEMINI_TABLE = "curated.song_embeddings_3072"
-TABLE_NAME_PATTERN = re.compile(r"^[a-z_]+\.[a-z0-9_]+$")
-
-
-def check_table_name(table: str) -> str:
-    """Check that a table name is a plain ``schema.table`` name.
-
-    The name goes into SQL text, so only a name made of lower-case letters, digits
-    and underscores is accepted.
-
-    Args:
-        table: The schema-qualified table name.
-
-    Returns:
-        The same name.
-
-    Raises:
-        ValueError: If the name is not a plain ``schema.table`` name.
-    """
-    if not TABLE_NAME_PATTERN.fullmatch(table):
-        raise ValueError(f"not a plain schema.table name: {table!r}")
-    return table
 
 
 def hubness_sql(table: str) -> str:

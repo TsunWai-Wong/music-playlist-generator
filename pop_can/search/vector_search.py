@@ -14,11 +14,14 @@ from pop_can.playlist.models import (
     SongSummary,
 )
 from pop_can.search.embedder import MODEL_NAME, Embedder
-from pop_can.search.utils import clean_names
+from pop_can.search.gemini_embedder import GeminiEmbedder
+from pop_can.search.utils import check_table_name, clean_names
 
 logger = logging.getLogger(__name__)
 
 tracer = get_tracer(__name__)
+
+DEFAULT_TABLE = "curated.song_embeddings"
 
 DISTANCE_SQL = "e.embedding <=> %(query_vector)s::vector"
 
@@ -63,7 +66,7 @@ WITH nearest AS (
     SELECT e.song_id,
            1 - ($distance) AS score,
            $boost AS boost
-    FROM curated.song_embeddings e
+    FROM $table e
     WHERE e.model_name = %(model_name)s$seed_filter$avoided_filter
     ORDER BY $order_by
     LIMIT %(num_results)s
@@ -94,6 +97,7 @@ def build_nearest_songs_sql(
     avoids: bool,
     excludes_song: bool = False,
     penalized: bool = False,
+    table: str = DEFAULT_TABLE,
 ) -> str:
     """Assemble the nearest-songs statement for the options in use.
 
@@ -113,10 +117,14 @@ def build_nearest_songs_sql(
             The statement then needs ``excluded_song_id``.
         penalized: Whether hub songs are pushed down. The statement then needs
             ``hubness_penalty``.
+        table: The schema-qualified table of embeddings to search.
 
     Returns:
         The SQL, with ``query_vector``, ``model_name`` and ``num_results``
         always required.
+
+    Raises:
+        ValueError: If ``table`` is not a plain ``schema.table`` name.
     """
     boosts = [
         sql
@@ -134,6 +142,7 @@ def build_nearest_songs_sql(
     return NEAREST_SONGS_SQL.substitute(
         distance=DISTANCE_SQL,
         boost=boost,
+        table=check_table_name(table),
         seed_filter=SEED_FILTER_SQL if excludes_song else "",
         avoided_filter=AVOIDED_FILTER_SQL if avoids else "",
         order_by=order_by,
@@ -160,6 +169,8 @@ def build_nearest_songs_query(
     avoided_singers: list[str] | None,
     excluded_song_id: int | None = None,
     hubness_penalty: float | None = None,
+    model_name: str = MODEL_NAME,
+    table: str = DEFAULT_TABLE,
 ) -> tuple[str, dict[str, object]]:
     """Build the statement and parameters for one nearest-songs search.
 
@@ -182,6 +193,8 @@ def build_nearest_songs_query(
             the limit is applied.
         hubness_penalty: How much each song's stored hubness is taken off its
             similarity when ranking. ``None`` or 0 leaves the ranking alone.
+        model_name: The embedding model whose vectors are searched.
+        table: The schema-qualified table of embeddings to search.
 
     Returns:
         The SQL and the parameters it binds. Parameters for an option that is
@@ -194,7 +207,7 @@ def build_nearest_songs_query(
     avoided = clean_names(avoided_singers)
     parameters: dict[str, object] = {
         "query_vector": to_pgvector(query_vector),
-        "model_name": MODEL_NAME,
+        "model_name": model_name,
         "num_results": num_results,
     }
     if preferred:
@@ -213,6 +226,7 @@ def build_nearest_songs_query(
         bool(avoided),
         excluded_song_id is not None,
         bool(hubness_penalty),
+        table,
     )
     return statement, parameters
 
@@ -252,13 +266,20 @@ def candidate_from_row(row: Mapping[str, Any], rank: int) -> SongCandidate:
 class VectorSearch:
     """Semantic search over the stored song embeddings."""
 
-    embedder: Embedder
+    embedder: Embedder | GeminiEmbedder
     hubness_penalty: float
     db: Database
     songs: SongRepository
+    table: str
+    model_name: str
 
     def __init__(
-        self, embedder: Embedder, hubness_penalty: float, db: Database | None = None
+        self,
+        embedder: Embedder | GeminiEmbedder,
+        hubness_penalty: float,
+        db: Database | None = None,
+        table: str = DEFAULT_TABLE,
+        model_name: str = MODEL_NAME,
     ) -> None:
         """Store what a search needs.
 
@@ -268,11 +289,18 @@ class VectorSearch:
                 similarity when ``search`` ranks; 0 turns the penalty off.
             db: The database holding the embeddings; a new ``Database`` if
                 omitted.
+            table: The schema-qualified table of embeddings to search. Only
+                ``search`` reads it; the similar-songs search, the index and the
+                catalog's embedding lookup work on the default table.
+            model_name: The embedding model whose vectors are searched. It must
+                be the model the embedder encodes queries with.
         """
         self.embedder = embedder
         self.hubness_penalty = hubness_penalty
         self.db = db if db is not None else Database()
         self.songs = SongRepository(self.db)
+        self.table = check_table_name(table)
+        self.model_name = model_name
 
     def embedd_documents(self, hubness_neighbours: int) -> int:
         """Embed every song that still needs a vector, and store it.
@@ -291,7 +319,12 @@ class VectorSearch:
         """
         from pop_can.etl.song_embedder import SongEmbedder
 
-        return SongEmbedder(hubness_neighbours, embedder=self.embedder).run()
+        return SongEmbedder(
+            hubness_neighbours,
+            embedder=self.embedder,
+            table=self.table,
+            model_name=self.model_name,
+        ).run()
 
     def build_index(self, lists_or_m: int | None = None) -> None:
         """Create the pgvector HNSW index over the stored embeddings.
@@ -485,7 +518,7 @@ class VectorSearch:
     ) -> list[dict[str, Any]]:
         """Return the nearest songs to an already-encoded query vector.
 
-        Scoped to ``MODEL_NAME`` because the table is keyed by
+        Scoped to ``self.model_name`` because the table is keyed by
         ``(song_id, model_name)``: without it a corpus embedded under two
         models would mix incomparable vectors into one ranking.
 
@@ -511,6 +544,8 @@ class VectorSearch:
             avoided_singers,
             excluded_song_id,
             hubness_penalty,
+            self.model_name,
+            self.table,
         )
         with self.db as conn:
             with conn.cursor() as cur:

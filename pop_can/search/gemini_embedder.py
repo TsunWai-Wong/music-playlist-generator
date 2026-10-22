@@ -30,6 +30,7 @@ from google.genai import errors, types
 from pop_can.agent.providers.errors import ErrorClass, classify_error
 from pop_can.config import Settings
 from pop_can.monitoring import log_event
+from pop_can.search.prompts import DOCUMENT_PROMPT, QUERY_PROMPT
 
 logger = logging.getLogger(__name__)
 
@@ -172,7 +173,24 @@ class GeminiEmbedder:
             max_wait_seconds=settings.embedding_max_wait_seconds,
         )
 
-    def encode_batch(self, texts: Sequence[str], prompt: str) -> list[list[float]]:
+    def encode(self, text: str, prompt: str = QUERY_PROMPT) -> list[float]:
+        """Embed one search query.
+
+        Args:
+            text: The query.
+            prompt: The prefix that tells the model the text is a query.
+
+        Returns:
+            The query's vector.
+
+        Raises:
+            QuotaExhausted: As ``encode_batch``.
+        """
+        return self.encode_batch([text], prompt)[0]
+
+    def encode_batch(
+        self, texts: Sequence[str], prompt: str = DOCUMENT_PROMPT
+    ) -> list[list[float]]:
         """Embed texts, waiting and asking again when rate limited per minute.
 
         Each text goes in its own ``Content``: a list of plain strings would come
