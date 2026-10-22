@@ -4,13 +4,15 @@
 fictional songs. They are the ones in ``docs/CANDIDATE_POOL_EXAMPLE.md``, so the
 numbers in that document are checked here. ``build_candidate_pool`` and
 ``CandidateRetriever`` are tested with a fake hybrid search that records how it
-was called, so no Elasticsearch, PostgreSQL or model is needed.
+was called, so no Elasticsearch, PostgreSQL or model is needed. The wiring
+of ``CandidateRetriever.from_settings`` is checked without calling any service.
 """
 
 from dataclasses import dataclass, field
 from typing import Any, cast
 
 import pytest
+from pydantic import SecretStr
 
 from pop_can.catalog.song_repository import SongRepository
 from pop_can.config import Settings
@@ -32,7 +34,9 @@ from pop_can.playlist.retrieval import (
     merge_passages,
     merge_query_results,
 )
+from pop_can.search.gemini_embedder import GeminiEmbedder
 from pop_can.search.hybrid_search import HybridSearch
+from pop_can.search.vector_search import GEMINI_TABLE
 
 RRF_K = 60
 SCOPE_ARTISTS = ["Coldplay", "Radiohead"]
@@ -726,3 +730,24 @@ def test_the_retriever_searches_the_plan_it_is_given() -> None:
         "a new beginning",
         "sunrise after a long night",
     ]
+
+
+def test_the_retriever_searches_the_gemini_vectors_of_the_embedding_model() -> None:
+    settings = make_settings(
+        gemini_api_key=SecretStr("test-key"),
+        embedding_model="gemini-test",
+        vector_hubness_penalty=0.3,
+    )
+
+    vector_search = CandidateRetriever.from_settings(settings).searcher.vector_searcher
+
+    assert isinstance(vector_search.embedder, GeminiEmbedder)
+    assert vector_search.embedder.model == "gemini-test"
+    assert vector_search.model_name == "gemini-test"
+    assert vector_search.table == GEMINI_TABLE
+    assert vector_search.hubness_penalty == 0.3
+
+
+def test_the_retriever_needs_a_gemini_key_and_an_embedding_model() -> None:
+    with pytest.raises(ValueError, match="EMBEDDING_MODEL and GEMINI_API_KEY"):
+        CandidateRetriever.from_settings(make_settings())

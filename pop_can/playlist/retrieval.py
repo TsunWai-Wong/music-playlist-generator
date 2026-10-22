@@ -38,10 +38,10 @@ from pop_can.playlist.models import (
     RetrievalQuery,
     SongCandidate,
 )
-from pop_can.search.embedder import Embedder
+from pop_can.search.gemini_embedder import GeminiEmbedder
 from pop_can.search.hybrid_search import HybridSearch
 from pop_can.search.text_search import TextSearch
-from pop_can.search.vector_search import VectorSearch
+from pop_can.search.vector_search import GEMINI_TABLE, VectorSearch
 
 QueryResult = tuple[RetrievalQuery, Sequence[SongCandidate]]
 
@@ -282,22 +282,35 @@ class CandidateRetriever:
     def from_settings(cls, settings: Settings) -> Self:
         """Build a retriever on the services that ``settings`` names.
 
-        Loads the embedding model, so build one retriever and reuse it.
+        The semantic search encodes each query with the Gemini embedding model
+        of ``EMBEDDING_MODEL`` and searches the vectors stored under that name
+        in ``curated.song_embeddings_3072``, so every search makes one call to
+        the Gemini API.
 
         Args:
             settings: The application settings.
 
         Returns:
-            A retriever using Elasticsearch, PostgreSQL and the embedding model.
+            A retriever using Elasticsearch, PostgreSQL and the Gemini API.
+
+        Raises:
+            ValueError: If the Gemini API key or the embedding model is not set.
         """
         database = Database(
             None
             if settings.database_url is None
             else settings.database_url.get_secret_value()
         )
+        embedder = GeminiEmbedder.from_settings(settings)
         searcher = HybridSearch(
             TextSearch(settings.elasticsearch_url, settings.elasticsearch_index),
-            VectorSearch(Embedder(), settings.vector_hubness_penalty, database),
+            VectorSearch(
+                embedder,
+                settings.vector_hubness_penalty,
+                database,
+                table=GEMINI_TABLE,
+                model_name=embedder.model,
+            ),
             settings.rrf_k,
             settings.hybrid_text_weight,
             settings.hybrid_vector_weight,

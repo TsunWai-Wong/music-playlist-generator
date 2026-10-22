@@ -1,11 +1,12 @@
 """Integration tests for ``CandidateRetriever`` against the local services.
 
-These run the real Elasticsearch search, the real vector search and the real
-embedding model, so they need PostgreSQL, Elasticsearch and the model files
-(see ``scripts.check_services``). When a required service is not ready every
-test is skipped, naming the service and the fix, so ``pytest`` still passes
-offline. The assertions are about the shape of the pool, not about which songs
-a query finds, because the corpus may change.
+These run the real Elasticsearch search and the real vector search, which embeds
+each query with the Gemini API, so they need PostgreSQL, Elasticsearch, the
+model files (see ``scripts.check_services``), GEMINI_API_KEY and EMBEDDING_MODEL.
+When a required service is not ready every test is skipped, naming the service
+and the fix, so ``pytest`` still passes offline. The assertions are about the
+shape of the pool, not about which songs a query finds, because the corpus may
+change.
 """
 
 import json
@@ -50,6 +51,10 @@ def retriever() -> Iterator[CandidateRetriever]:
         ]
         if failed:
             pytest.skip("services not ready: " + "; ".join(failed))
+        if settings.gemini_api_key is None or settings.embedding_model is None:
+            pytest.skip(
+                "GEMINI_API_KEY and EMBEDDING_MODEL must be set (see .env.example)"
+            )
         yield CandidateRetriever.from_settings(settings)
 
 

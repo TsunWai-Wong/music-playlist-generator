@@ -91,7 +91,9 @@ class Settings(BaseSettings):
         gemini_api_key: API key for the Gemini API, which composes the
             playlist and embeds text.
         embedding_model: Gemini model that embeds text, for example
-            ``gemini-embedding-2``; ``None`` until one is chosen.
+            ``gemini-embedding-2``. The semantic search encodes its queries with
+            it and searches the vectors stored under its name; production
+            requires it.
         openai_api_key: API key for the OpenAI API, used to try OpenAI's
             embedding models; ``None`` until one is set.
         openai_base_url: Base URL of the OpenAI API.
@@ -494,8 +496,9 @@ class Settings(BaseSettings):
         environment variables involved and never their values. The rules are:
         ``DATABASE_URL`` is set, ``ELASTICSEARCH_URL`` is set explicitly rather
         than defaulted to localhost, ``DECIDER_URL`` is set explicitly,
-        ``GEMINI_API_KEY`` is set, and, while ``query_rewriting_enabled`` is
-        true, ``QUERY_REWRITER_MODEL`` is set, which the workflow's rewriter
+        ``GEMINI_API_KEY`` and ``EMBEDDING_MODEL`` are set, which the semantic
+        search needs to embed each query, and, while ``query_rewriting_enabled``
+        is true, ``QUERY_REWRITER_MODEL`` is set, which the workflow's rewriter
         needs.
 
         Returns:
@@ -517,6 +520,8 @@ class Settings(BaseSettings):
             problems.append("DECIDER_URL must be set explicitly")
         if self.gemini_api_key is None:
             problems.append("GEMINI_API_KEY is required")
+        if self.embedding_model is None:
+            problems.append("EMBEDDING_MODEL is required")
         if self.query_rewriting_enabled and self.query_rewriter_model is None:
             problems.append(
                 "QUERY_REWRITER_MODEL is required while QUERY_REWRITING_ENABLED is true"

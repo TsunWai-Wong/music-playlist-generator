@@ -133,6 +133,10 @@ def retriever() -> Iterator[CandidateRetriever]:
         ]
         if failed:
             pytest.skip("services not ready: " + "; ".join(failed))
+        if settings.gemini_api_key is None or settings.embedding_model is None:
+            pytest.skip(
+                "GEMINI_API_KEY and EMBEDDING_MODEL must be set (see .env.example)"
+            )
         yield CandidateRetriever.from_settings(settings)
 
 

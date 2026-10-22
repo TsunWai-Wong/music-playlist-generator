@@ -26,13 +26,16 @@ from typing import Self
 
 from google import genai
 from google.genai import errors, types
+from openinference.semconv.trace import EmbeddingAttributes, SpanAttributes
 
 from pop_can.agent.providers.errors import ErrorClass, classify_error
 from pop_can.config import Settings
-from pop_can.monitoring import log_event
+from pop_can.monitoring import get_tracer, log_event
 from pop_can.search.prompts import DOCUMENT_PROMPT, QUERY_PROMPT
 
 logger = logging.getLogger(__name__)
+
+tracer = get_tracer(__name__)
 
 DAILY_QUOTA_MARKER = "PerDay"
 
@@ -174,7 +177,10 @@ class GeminiEmbedder:
         )
 
     def encode(self, text: str, prompt: str = QUERY_PROMPT) -> list[float]:
-        """Embed one search query.
+        """Embed one search query, inside an ``embed_query`` trace span.
+
+        Only this single-text path is traced; ``encode_batch`` is also the
+        ingest path, where a span per batch would bury the query traces.
 
         Args:
             text: The query.
@@ -186,7 +192,17 @@ class GeminiEmbedder:
         Raises:
             QuotaExhausted: As ``encode_batch``.
         """
-        return self.encode_batch([text], prompt)[0]
+        with tracer.start_as_current_span(
+            "embed_query", openinference_span_kind="embedding"
+        ) as span:
+            span.set_input(text)
+            span.set_attribute(SpanAttributes.EMBEDDING_MODEL_NAME, self.model)
+            span.set_attribute(
+                f"{SpanAttributes.EMBEDDING_EMBEDDINGS}.0."
+                f"{EmbeddingAttributes.EMBEDDING_TEXT}",
+                text,
+            )
+            return self.encode_batch([text], prompt)[0]
 
     def encode_batch(
         self, texts: Sequence[str], prompt: str = DOCUMENT_PROMPT

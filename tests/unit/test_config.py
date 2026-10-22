@@ -33,6 +33,7 @@ PRODUCTION_ENV = {
     "ELASTICSEARCH_URL": "http://es.internal:9200",
     "DECIDER_URL": "http://decider.internal:8000",
     "GEMINI_API_KEY": GEMINI_API_KEY,
+    "EMBEDDING_MODEL": "gemini-embedding-2",
 }
 
 
@@ -545,6 +546,7 @@ def test_production_loads_when_every_required_value_is_set(
         ({"DATABASE_URL": None}, "DATABASE_URL is required"),
         ({"ELASTICSEARCH_URL": None}, "ELASTICSEARCH_URL must be set explicitly"),
         ({"GEMINI_API_KEY": None}, "GEMINI_API_KEY is required"),
+        ({"EMBEDDING_MODEL": None}, "EMBEDDING_MODEL is required"),
         ({"DECIDER_URL": None}, "DECIDER_URL must be set explicitly"),
     ],
 )

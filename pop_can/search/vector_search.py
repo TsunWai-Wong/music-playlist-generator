@@ -23,6 +23,8 @@ tracer = get_tracer(__name__)
 
 DEFAULT_TABLE = "curated.song_embeddings"
 
+GEMINI_TABLE = "curated.song_embeddings_3072"
+
 DISTANCE_SQL = "e.embedding <=> %(query_vector)s::vector"
 
 # Whether a song has a singer whose catalog name is in the named parameter.

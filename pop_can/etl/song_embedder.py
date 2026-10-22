@@ -7,15 +7,13 @@ from pop_can.etl.etl_logging import log_event
 from pop_can.search.embedder import DOCUMENT_PROMPT, MODEL_NAME, Embedder
 from pop_can.search.gemini_embedder import GeminiEmbedder
 from pop_can.search.utils import check_table_name
-from pop_can.search.vector_search import DEFAULT_TABLE, to_pgvector
+from pop_can.search.vector_search import DEFAULT_TABLE, GEMINI_TABLE, to_pgvector
 
 logger = logging.getLogger("etl.embed")
 
 # Embedding is the slow stage by orders of magnitude, so it commits per batch
 # rather than at the end: a crash three hours in keeps everything already done.
 BATCH_SIZE = 16
-
-GEMINI_TABLE = "curated.song_embeddings_3072"
 
 
 def hubness_sql(table: str) -> str:
