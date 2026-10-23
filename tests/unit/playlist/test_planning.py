@@ -28,11 +28,11 @@ from pop_can.playlist.planning import (
     PlanningService,
     QueryPlanUnavailable,
     RewrittenQueries,
-    build_fallback_plan,
+    associative_query_count,
+    build_base_plan,
     forbidden_terms,
     join_words,
     load_rewriter_prompt,
-    target_query_count,
     validate_query_plan,
 )
 
@@ -66,55 +66,64 @@ def request_with(settings: Settings, **overrides: object) -> PlaylistRequest:
     return PlaylistRequest.model_validate(fields, context=settings)
 
 
+BASE_COUNT = 4
+
+
 @pytest.mark.parametrize(
     ("variability", "expected"),
     [
-        (0.0, 2),
-        (0.1, 2),
-        (0.125, 3),
-        (0.3, 3),
-        (0.5, 4),
-        (0.7, 5),
-        (0.9, 6),
-        (1.0, 6),
+        (0.0, 0),
+        (0.1, 0),
+        (0.125, 1),
+        (0.3, 1),
+        (0.5, 2),
+        (0.7, 3),
+        (0.9, 4),
+        (1.0, 4),
     ],
 )
-def test_the_query_count_follows_the_variability(
+def test_the_associative_count_follows_the_variability(
     settings: Settings, variability: float, expected: int
 ) -> None:
-    """The configured 2 and 6 are interpolated and rounded half up."""
+    """The configured 0 and 4 are interpolated and rounded half up."""
     request = request_with(settings, variability=variability)
 
-    assert target_query_count(request, settings) == expected
+    assert associative_query_count(request, settings, BASE_COUNT) == expected
 
 
-def test_the_query_count_never_falls_as_variability_rises(settings: Settings) -> None:
+def test_the_associative_count_never_falls_as_variability_rises(
+    settings: Settings,
+) -> None:
     counts = [
-        target_query_count(request_with(settings, variability=step / 100), settings)
+        associative_query_count(
+            request_with(settings, variability=step / 100), settings, BASE_COUNT
+        )
         for step in range(101)
     ]
 
     assert counts == sorted(counts)
-    assert counts[0] == settings.query_plan_count_at_min_variability
-    assert counts[-1] == settings.query_plan_count_at_max_variability
+    assert counts[0] == settings.associative_query_count_at_min_variability
+    assert counts[-1] == settings.associative_query_count_at_max_variability
 
 
-def test_a_fixed_count_ignores_the_variability() -> None:
+def test_a_fixed_associative_count_ignores_the_variability() -> None:
     settings = Settings(
         _env_file=None,
-        query_plan_count_at_min_variability=3,
-        query_plan_count_at_max_variability=3,
+        associative_query_count_at_min_variability=3,
+        associative_query_count_at_max_variability=3,
     )
 
     counts = {
-        target_query_count(request_with(settings, variability=step / 10), settings)
+        associative_query_count(
+            request_with(settings, variability=step / 10), settings, BASE_COUNT
+        )
         for step in range(11)
     }
 
     assert counts == {3}
 
 
-def test_the_count_uses_the_request_variability_range() -> None:
+def test_the_associative_count_uses_the_request_variability_range() -> None:
     settings = Settings(
         _env_file=None,
         request_variability_min=0.2,
@@ -123,28 +132,41 @@ def test_the_count_uses_the_request_variability_range() -> None:
         form_variability_levels=[0.3, 0.5, 0.7],
     )
 
-    low = target_query_count(request_with(settings, variability=0.2), settings)
-    middle = target_query_count(request_with(settings, variability=0.5), settings)
-    high = target_query_count(request_with(settings, variability=0.8), settings)
-
-    assert (low, middle, high) == (2, 4, 6)
-
-
-def test_the_count_never_exceeds_the_largest_plan() -> None:
-    settings = Settings(
-        _env_file=None,
-        query_plan_count_at_min_variability=1,
-        query_plan_count_at_max_variability=3,
-        query_plan_max_count=3,
+    low = associative_query_count(
+        request_with(settings, variability=0.2), settings, BASE_COUNT
+    )
+    middle = associative_query_count(
+        request_with(settings, variability=0.5), settings, BASE_COUNT
+    )
+    high = associative_query_count(
+        request_with(settings, variability=0.8), settings, BASE_COUNT
     )
 
+    assert (low, middle, high) == (0, 2, 4)
+
+
+def test_the_whole_plan_never_exceeds_the_largest_plan() -> None:
+    settings = Settings(_env_file=None, query_plan_max_count=6)
+
     counts = [
-        target_query_count(request_with(settings, variability=step / 10), settings)
+        associative_query_count(
+            request_with(settings, variability=step / 10), settings, BASE_COUNT
+        )
         for step in range(11)
     ]
 
-    assert max(counts) == 3
-    assert min(counts) == 1
+    assert max(counts) == 2
+    assert min(counts) == 0
+
+
+def test_a_full_base_plan_leaves_no_place_for_associative_queries() -> None:
+    settings = Settings(_env_file=None, query_plan_max_count=4)
+
+    count = associative_query_count(
+        request_with(settings, variability=1.0), settings, base_count=4
+    )
+
+    assert count == 0
 
 
 def test_valid_queries_become_a_plan(settings: Settings) -> None:
@@ -155,7 +177,6 @@ def test_valid_queries_become_a_plan(settings: Settings) -> None:
     )
 
     assert plan == QueryPlan(queries=["starting over", "a new beginning", "sunrise"])
-    assert plan.fallback_used is False
 
 
 def test_whitespace_is_normalised(settings: Settings) -> None:
@@ -570,20 +591,47 @@ def make_service(
     return PlanningService(guard, rewriter, settings), guard, rewriter
 
 
-def test_an_allowed_request_gets_the_rewriters_plan(settings: Settings) -> None:
+def test_an_allowed_request_gets_the_base_queries_then_the_associative_ones(
+    settings: Settings,
+) -> None:
     request = request_with(settings, variability=0.7)
-    queries = ["one", "two", "three", "four", "five"]
-    service, guard, rewriter = make_service(settings, queries)
+    service, guard, rewriter = make_service(settings, ["one", "two", "three"])
 
     result = service.plan(request)
 
     assert result == PlanningResult(
-        action=PlanningAction.ALLOW, query_plan=QueryPlan(queries=queries)
+        action=PlanningAction.ALLOW,
+        query_plan=QueryPlan(queries=["starting over", "one", "two", "three"]),
     )
-    assert result.query_plan is not None
-    assert result.query_plan.fallback_used is False
     assert guard.requests == [request]
-    assert rewriter.calls == [(request, 5)]
+    assert rewriter.calls == [(request, 3)]
+
+
+def test_no_associative_queries_are_asked_for_at_the_lowest_variability(
+    settings: Settings,
+) -> None:
+    request = request_with(settings, variability=0.0)
+    service, _, rewriter = make_service(settings, ["one", "two"])
+
+    result = service.plan(request)
+
+    assert result.query_plan == QueryPlan(queries=["starting over"])
+    assert rewriter.calls == []
+
+
+def test_the_associative_queries_are_cut_to_the_largest_plan() -> None:
+    settings = Settings(_env_file=None, query_plan_max_count=5)
+    request = request_with(
+        settings, variability=1.0, mood=["calm"], scenario="studying"
+    )
+    service, _, rewriter = make_service(settings, ["one"])
+
+    result = service.plan(request)
+
+    assert result.query_plan is not None
+    assert result.query_plan.queries[-1] == "one"
+    assert len(result.query_plan.queries) == 5
+    assert rewriter.calls == [(request, 1)]
 
 
 def test_a_rejected_request_never_reaches_the_rewriter(settings: Settings) -> None:
@@ -597,7 +645,7 @@ def test_a_rejected_request_never_reaches_the_rewriter(settings: Settings) -> No
     assert rewriter.calls == []
 
 
-def test_without_a_rewriter_the_plan_is_the_deterministic_one(
+def test_without_a_rewriter_the_plan_is_the_base_queries_alone(
     settings: Settings, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Rewriting off: the request is still checked, then planned by code alone."""
@@ -608,9 +656,8 @@ def test_without_a_rewriter_the_plan_is_the_deterministic_one(
 
     result = service.plan(request)
 
-    expected = build_fallback_plan(request, settings.query_plan_max_count)
+    expected = build_base_plan(request, settings.query_plan_max_count)
     assert result == PlanningResult(action=PlanningAction.ALLOW, query_plan=expected)
-    assert expected.fallback_used is True
     assert guard.requests == [request]
     assert "query_rewrite_failed" not in caplog.text
 
@@ -652,7 +699,7 @@ def test_a_guard_failure_is_raised_and_the_rewriter_is_not_called(
     ],
     ids=["runtime", "timeout", "structured_output", "value"],
 )
-def test_a_rewriter_failure_uses_the_deterministic_plan(
+def test_a_rewriter_failure_leaves_the_base_queries(
     settings: Settings, failure: Exception
 ) -> None:
     request = request_with(settings, mood=["calm"], scenario="studying")
@@ -660,25 +707,24 @@ def test_a_rewriter_failure_uses_the_deterministic_plan(
 
     result = service.plan(request)
 
-    expected = build_fallback_plan(request, settings.query_plan_max_count)
+    expected = build_base_plan(request, settings.query_plan_max_count)
     assert result.action is PlanningAction.ALLOW
     assert result.query_plan == expected
-    assert result.query_plan is not None and result.query_plan.fallback_used is True
     assert len(rewriter.calls) == 1
 
 
 @pytest.mark.parametrize(
     "answer",
     [
-        ["only", "three", "queries"],
-        ["a", "b", "c", "d", "d"],
-        ["a", "b", "c", "d", ""],
-        ["a", "b", "c", "d", "x" * 1000],
-        ["a", "b", "c", "d", "songs like coldplay"],
+        ["only", "two"],
+        ["a", "b", "b"],
+        ["a", "b", ""],
+        ["a", "b", "x" * 1000],
+        ["a", "b", "songs like coldplay"],
     ],
     ids=["too_few", "repeated", "blank", "too_long", "names_an_artist"],
 )
-def test_an_invalid_answer_uses_the_deterministic_plan(
+def test_an_invalid_answer_leaves_the_base_queries(
     settings: Settings, answer: list[str]
 ) -> None:
     request = request_with(settings, variability=0.7, preferred_artists=["Coldplay"])
@@ -687,12 +733,11 @@ def test_an_invalid_answer_uses_the_deterministic_plan(
     result = service.plan(request)
 
     assert result.query_plan is not None
-    assert result.query_plan.fallback_used is True
     assert result.query_plan.queries == ["starting over"]
     assert len(rewriter.calls) == 1
 
 
-def test_the_fallback_plan_is_cut_to_the_largest_plan(settings: Settings) -> None:
+def test_the_base_plan_is_cut_to_the_largest_plan(settings: Settings) -> None:
     capped = settings.model_copy(update={"query_plan_max_count": 2})
     request = request_with(capped, mood=["calm"], scenario="studying")
     service, _, _ = make_service(capped, RuntimeError("down"))
@@ -711,7 +756,7 @@ def test_no_plan_at_all_is_an_error(settings: Settings) -> None:
         service.plan(request_with(settings))
 
 
-def test_a_fallback_is_logged_by_error_type_only(
+def test_a_rewriter_failure_is_logged_by_error_type_only(
     settings: Settings, caplog: pytest.LogCaptureFixture
 ) -> None:
     secret = "provider said: secret theme"
@@ -730,7 +775,7 @@ def test_a_fallback_is_logged_by_error_type_only(
 def test_a_valid_plan_logs_nothing(
     settings: Settings, caplog: pytest.LogCaptureFixture
 ) -> None:
-    service, _, _ = make_service(settings, ["a", "b", "c", "d"])
+    service, _, _ = make_service(settings, ["a", "b"])
 
     with caplog.at_level(logging.WARNING, logger="pop_can.playlist.planning"):
         service.plan(request_with(settings))
@@ -741,7 +786,7 @@ def test_a_valid_plan_logs_nothing(
 def test_the_request_is_not_changed_by_planning(settings: Settings) -> None:
     request = request_with(settings, preferred_artists=["Coldplay"])
     before = request.model_dump()
-    service, _, _ = make_service(settings, ["a", "b", "c", "d"])
+    service, _, _ = make_service(settings, ["a", "b"])
 
     service.plan(request)
 

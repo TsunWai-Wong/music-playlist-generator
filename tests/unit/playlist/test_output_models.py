@@ -521,7 +521,6 @@ def test_query_plan_identifies_queries_by_position() -> None:
     plan = QueryPlan(queries=["starting over", "a new beginning", "sunrise"])
 
     assert plan.query_ids == ["q1", "q2", "q3"]
-    assert plan.fallback_used is False
 
 
 def test_query_plan_strips_whitespace_around_queries() -> None:
@@ -537,9 +536,8 @@ def test_query_plan_strips_whitespace_around_queries() -> None:
         {"queries": []},
         {"queries": ["starting over", "   "]},
         {"queries": ["starting over"], "category": "theme"},
-        {"queries": ["starting over"], "fallback_used": "sometimes"},
     ],
-    ids=["no-queries", "blank-query", "extra-field", "not-a-bool"],
+    ids=["no-queries", "blank-query", "extra-field"],
 )
 def test_invalid_query_plans_are_rejected(data: dict[str, object]) -> None:
     """An empty plan, a blank query and an unknown field are all errors."""
@@ -549,7 +547,7 @@ def test_invalid_query_plans_are_rejected(data: dict[str, object]) -> None:
 
 def test_allowed_result_carries_its_query_plan() -> None:
     """An allowed request proceeds with a plan, which survives a JSON round trip."""
-    plan = QueryPlan(queries=["starting over", "a new beginning"], fallback_used=True)
+    plan = QueryPlan(queries=["starting over", "a new beginning"])
     result = PlanningResult(action=PlanningAction.ALLOW, query_plan=plan)
 
     assert PlanningResult.model_validate_json(result.model_dump_json()) == result

@@ -71,8 +71,8 @@ def make_settings(**overrides: object) -> Settings:
         "candidate_pool_min": 1,
         "candidate_pool_max": 5,
         "query_plan_max_count": 3,
-        "query_plan_count_at_min_variability": 1,
-        "query_plan_count_at_max_variability": 1,
+        "associative_query_count_at_min_variability": 0,
+        "associative_query_count_at_max_variability": 0,
         "similar_seed_count_at_min_variability": 0,
         "similar_seed_count_at_max_variability": 0,
     } | overrides

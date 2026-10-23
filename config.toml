@@ -158,33 +158,34 @@ embedding_max_wait_seconds = 300
 # .env), in seconds. A request holds embedding_batch_size texts. Starting value.
 embedding_timeout_seconds = 60
 
-# Most search queries in one plan, whoever writes them. The deterministic
-# builder makes at most four (the theme alone, with the moods, with the scenario,
-# and with both; a request without a mood or a scenario has fewer) and drops the
-# later ones above this number.
-query_plan_max_count = 6
+# Most search queries in one plan, base and associative together. The base
+# queries are made by code from the request's own words. There are at most four
+# (the theme alone, with the moods, with the scenario, and with both; a request
+# without a mood or a scenario has fewer), and the later ones above this number
+# are dropped. The associative queries are cut to the places that are left.
+query_plan_max_count = 8
 
-# Whether the planner asks a language model (QUERY_REWRITER_MODEL in .env) to
-# rewrite a request into search queries. Off, the queries are made by code from
-# the request's own words (the theme; the theme with the moods; the theme with
-# the scenario; all three), no model is called, and the rewriter settings below
-# are unused. Off because, on 500 test requests, the rewritten queries found the
-# right song 10 to 12 points less often than these. Set it to true, or set
-# QUERY_REWRITING_ENABLED=true in the environment, to try the rewriter.
+# Whether the planner asks a language model (QUERY_REWRITER_MODEL in .env) to add
+# associative queries after the base queries: searches that keep the mood and
+# change the story, so that a playlist can hold songs near the request and not
+# only exact matches. Off, the plan holds only the base queries, no model is
+# called, and the rewriter settings below are unused. Off until the associative
+# queries are measured (docs/VARIABILITY_EXPANSION_PLAN.md). Set it to true, or
+# set QUERY_REWRITING_ENABLED=true in the environment, to use the rewriter.
 query_rewriting_enabled = false
 
-# How many queries the rewriter must return: the first for a request with the
-# lowest variability, the second for the highest, and in proportion in between.
-# The count never falls as variability rises and never exceeds
-# query_plan_max_count. A rewritten query is at most query_plan_text_max_length
-# characters. Starting values, not calibrated: recheck them with the rewriting
-# evaluation.
-query_plan_count_at_min_variability = 2
-query_plan_count_at_max_variability = 6
+# How many associative queries the rewriter must return: the first for a request
+# with the lowest variability, the second for the highest, and in proportion in
+# between. 0 at the lowest means none are asked for. The count never falls as
+# variability rises, and the plan never exceeds query_plan_max_count. An
+# associative query is at most query_plan_text_max_length characters. Starting
+# values, not calibrated: check which of these songs reach a playlist.
+associative_query_count_at_min_variability = 0
+associative_query_count_at_max_variability = 4
 query_plan_text_max_length = 100
 
 # Longest to wait for the rewriter to answer. There is no retry: a failed or
-# invalid rewrite falls back to the deterministic queries. Starting value, not
+# invalid rewrite leaves the associative queries out. Starting value, not
 # measured.
 query_rewriter_timeout_seconds = 30
 

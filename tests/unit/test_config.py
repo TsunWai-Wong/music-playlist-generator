@@ -122,9 +122,9 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.embedding_timeout_seconds == 60
     assert settings.openai_api_key is None
     assert settings.openai_base_url == "https://api.openai.com/v1"
-    assert settings.query_plan_max_count == 6
-    assert settings.query_plan_count_at_min_variability == 2
-    assert settings.query_plan_count_at_max_variability == 6
+    assert settings.query_plan_max_count == 8
+    assert settings.associative_query_count_at_min_variability == 0
+    assert settings.associative_query_count_at_max_variability == 4
     assert settings.query_plan_text_max_length == 100
     assert settings.query_rewriter_timeout_seconds == 30
     assert settings.query_guard_allow_threshold == 0.5
@@ -238,15 +238,15 @@ def test_defaults_load_from_an_empty_environment() -> None:
         ("QUERY_REWRITING_ENABLED", "true", "query_rewriting_enabled", True),
         ("QUERY_REWRITING_ENABLED", "false", "query_rewriting_enabled", False),
         (
-            "QUERY_PLAN_COUNT_AT_MIN_VARIABILITY",
+            "ASSOCIATIVE_QUERY_COUNT_AT_MIN_VARIABILITY",
             "1",
-            "query_plan_count_at_min_variability",
+            "associative_query_count_at_min_variability",
             1,
         ),
         (
-            "QUERY_PLAN_COUNT_AT_MAX_VARIABILITY",
+            "ASSOCIATIVE_QUERY_COUNT_AT_MAX_VARIABILITY",
             "4",
-            "query_plan_count_at_max_variability",
+            "associative_query_count_at_max_variability",
             4,
         ),
         ("QUERY_PLAN_TEXT_MAX_LENGTH", "60", "query_plan_text_max_length", 60),
@@ -459,24 +459,24 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
         ({"OPENAI_BASE_URL": "  "}, "openai_base_url"),
         ({"QUERY_PLAN_MAX_COUNT": "0"}, "query_plan_max_count"),
         (
-            {"QUERY_PLAN_COUNT_AT_MIN_VARIABILITY": "0"},
-            "query_plan_count_at_min_variability",
+            {"ASSOCIATIVE_QUERY_COUNT_AT_MIN_VARIABILITY": "-1"},
+            "associative_query_count_at_min_variability",
         ),
         (
-            {"QUERY_PLAN_COUNT_AT_MAX_VARIABILITY": "0"},
-            "query_plan_count_at_max_variability",
+            {"ASSOCIATIVE_QUERY_COUNT_AT_MAX_VARIABILITY": "-1"},
+            "associative_query_count_at_max_variability",
         ),
         (
             {
-                "QUERY_PLAN_COUNT_AT_MIN_VARIABILITY": "4",
-                "QUERY_PLAN_COUNT_AT_MAX_VARIABILITY": "3",
+                "ASSOCIATIVE_QUERY_COUNT_AT_MIN_VARIABILITY": "4",
+                "ASSOCIATIVE_QUERY_COUNT_AT_MAX_VARIABILITY": "3",
             },
-            "QUERY_PLAN_COUNT_AT_MIN_VARIABILITY must not be greater than "
-            "QUERY_PLAN_COUNT_AT_MAX_VARIABILITY",
+            "ASSOCIATIVE_QUERY_COUNT_AT_MIN_VARIABILITY must not be greater than "
+            "ASSOCIATIVE_QUERY_COUNT_AT_MAX_VARIABILITY",
         ),
         (
-            {"QUERY_PLAN_MAX_COUNT": "5"},
-            "QUERY_PLAN_COUNT_AT_MAX_VARIABILITY must not be greater than "
+            {"QUERY_PLAN_MAX_COUNT": "3"},
+            "ASSOCIATIVE_QUERY_COUNT_AT_MAX_VARIABILITY must not be greater than "
             "QUERY_PLAN_MAX_COUNT",
         ),
         ({"QUERY_PLAN_TEXT_MAX_LENGTH": "0"}, "query_plan_text_max_length"),
@@ -856,8 +856,8 @@ def test_missing_config_toml_names_every_setting_it_supplies(
         ),
         ({"request_text_max_length": 0}, "request_text_max_length"),
         (
-            {"query_plan_count_at_max_variability": 7},
-            "QUERY_PLAN_COUNT_AT_MAX_VARIABILITY must not be greater than "
+            {"associative_query_count_at_max_variability": 9},
+            "ASSOCIATIVE_QUERY_COUNT_AT_MAX_VARIABILITY must not be greater than "
             "QUERY_PLAN_MAX_COUNT",
         ),
         ({"embedding_dimensions": 127}, "embedding_dimensions"),

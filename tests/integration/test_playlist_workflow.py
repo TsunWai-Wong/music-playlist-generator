@@ -21,7 +21,7 @@ from pop_can.playlist.composer import PlaylistComposer, artist_cap
 from pop_can.playlist.evaluation import load_questions
 from pop_can.playlist.evaluator import SongEvaluator
 from pop_can.playlist.models import PlanningAction, PlanningResult
-from pop_can.playlist.planning import build_fallback_plan
+from pop_can.playlist.planning import build_base_plan
 from pop_can.playlist.retrieval import CandidateRetriever
 from pop_can.playlist.stages import (
     ComposeStage,
@@ -116,7 +116,7 @@ class FallbackPlanner:
         """
         return PlanningResult(
             action=PlanningAction.ALLOW,
-            query_plan=build_fallback_plan(request, self.settings.query_plan_max_count),
+            query_plan=build_base_plan(request, self.settings.query_plan_max_count),
         )
 
 

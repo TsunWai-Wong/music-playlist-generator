@@ -130,13 +130,15 @@ def make_settings(**overrides: object) -> Settings:
     return Settings(_env_file=None, **(PINNED_SETTINGS | overrides))  # type: ignore[arg-type]
 
 
-def make_request(song_count: int) -> PlaylistRequest:
+def make_request(song_count: int, variability: float = 0.0) -> PlaylistRequest:
     """Build a request that asks about the theme, mood and scenario.
 
-    Its variability is the lowest, where the theme limit is the usual one.
+    By default its variability is the lowest, where the theme limit is the usual
+    one and no associative queries are asked for.
 
     Args:
         song_count: How many songs to ask for.
+        variability: How far the request strays from familiar picks.
 
     Returns:
         The validated request.
@@ -147,7 +149,7 @@ def make_request(song_count: int) -> PlaylistRequest:
             "song_count": song_count,
             "mood": ["calm"],
             "scenario": "late-night driving",
-            "variability": 0.0,
+            "variability": variability,
         },
         context=make_settings(),
     )
@@ -716,7 +718,7 @@ def test_a_revision_attempt_asks_neither_the_guardrail_nor_the_rewriter_again() 
     rewriter = FakeRewriter(["one", "two"])
     world.planner = PlanningService(guard, rewriter, world.settings)
 
-    playlist = world.workflow().run(make_request(6))
+    playlist = world.workflow().run(make_request(6, variability=0.5))
 
     assert playlist.standards_lowered is True
     assert world.composer_calls == 2
@@ -724,7 +726,7 @@ def test_a_revision_attempt_asks_neither_the_guardrail_nor_the_rewriter_again() 
     assert len(rewriter.calls) == 1
     plans = world.retriever.plans
     assert len(plans) == 2 and plans[0] is plans[1]
-    assert plans[0].queries == ["one", "two"]
+    assert plans[0].queries[-2:] == ["one", "two"]
 
 
 def test_a_rejected_request_stops_before_every_other_stage() -> None:
@@ -763,19 +765,19 @@ def test_a_guardrail_outage_is_a_failure_and_never_a_rejection_or_an_allow() -> 
     assert world.composer_calls == 0
 
 
-def test_a_failed_rewriter_still_gives_a_playlist_from_the_fallback_queries() -> None:
-    """The request was allowed, so the deterministic queries are searched."""
+def test_a_failed_rewriter_still_gives_a_playlist_from_the_base_queries() -> None:
+    """The request was allowed, so the base queries are searched."""
     world = World()
-    world.planner = PlanningService(
-        FakeGuard(GUARD_ALLOWS), FakeRewriter(RuntimeError("down")), world.settings
-    )
+    rewriter = FakeRewriter(RuntimeError("down"))
+    world.planner = PlanningService(FakeGuard(GUARD_ALLOWS), rewriter, world.settings)
 
-    playlist = world.workflow().run(make_request(3))
+    playlist = world.workflow().run(make_request(3, variability=0.5))
 
     assert song_ids(playlist.tracks) == [1, 2, 3]
+    assert len(rewriter.calls) == 1
     [plan] = world.retriever.plans
-    assert plan.fallback_used is True
     assert plan.queries[0] == "starting over"
+    assert len(plan.queries) == 4
 
 
 def test_the_standard_workflow_plans_first_and_shares_one_planner(

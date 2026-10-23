@@ -19,7 +19,7 @@ import pytest
 from pop_can.config import Settings
 from pop_can.playlist import PlaylistRequest
 from pop_can.playlist.models import PassageSource, SongCandidate
-from pop_can.playlist.planning import build_fallback_plan
+from pop_can.playlist.planning import build_base_plan
 from pop_can.playlist.retrieval import CandidateRetriever
 from pop_can.search.embedder import DEFAULT_MODEL_PATH
 from scripts.check_services import DEFAULT_TIMEOUT, Status, run_checks
@@ -69,7 +69,7 @@ def retrieve(retriever: CandidateRetriever, **fields: Any) -> list[SongCandidate
         The candidate pool.
     """
     request = PlaylistRequest.model_validate(fields, context=retriever.settings)
-    plan = build_fallback_plan(request, retriever.settings.query_plan_max_count)
+    plan = build_base_plan(request, retriever.settings.query_plan_max_count)
     return retriever.retrieve(request, plan)
 
 

@@ -390,17 +390,14 @@ class StrictModel(BaseModel):
 
 
 class QueryPlan(StrictModel):
-    """Validated rewritten searches for one allowed playlist request.
+    """The searches to run for one allowed playlist request.
 
     Attributes:
-        queries: The search texts, in the order they are run. At least one.
-        fallback_used: Whether the queries come from the deterministic builder
-            because the rewriter was unavailable or its answer was invalid, or
-            because rewriting is off.
+        queries: The search texts, in the order they are run: the base queries,
+            then any associative ones. At least one.
     """
 
     queries: list[NonBlankStr] = Field(min_length=1)
-    fallback_used: bool = False
 
     @property
     def query_ids(self) -> list[str]:

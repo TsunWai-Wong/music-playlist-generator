@@ -3,7 +3,7 @@
 Two evaluations read the ground-truth files in ``pop_can/evals/data``:
 
 * ``evaluate_search`` runs each row's request through the text and vector
-  search, once for every query of the deterministic fallback plan (``q1`` the
+  search, once for every query of the base plan (``q1`` the
   theme alone, ``q2`` with the moods, ``q3`` with the scenario and ``q4`` with
   both), and reports Hit Rate@K and MRR@K for finding the row's song. The hybrid
   search is fused from the same results at every pairing of the ``--rrf-k`` and
@@ -52,7 +52,7 @@ from pop_can.playlist.models import (
     SongSummary,
     StrictModel,
 )
-from pop_can.playlist.planning import build_fallback_plan
+from pop_can.playlist.planning import build_base_plan
 from pop_can.playlist.retrieval import (
     CandidateRetriever,
     merge_query_results,
@@ -687,7 +687,7 @@ class Evalutator:
             The queries, theme first.
         """
         request = self._request(case.theme, case.mood, case.scenario)
-        plan = build_fallback_plan(request, self.settings.query_plan_max_count)
+        plan = build_base_plan(request, self.settings.query_plan_max_count)
         return retrieval_queries(request, plan)
 
     def _fusers(

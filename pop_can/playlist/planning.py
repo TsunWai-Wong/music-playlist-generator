@@ -6,15 +6,16 @@ may proceed under the application's input policy
 to get an answer is an error, never a silent allow.
 
 ``PlanningService`` runs the whole stage: the guard, then for an allowed request
-the rewriter, with the deterministic plan (``build_fallback_plan``) when the
-rewriter fails or its answer is invalid.
+the plan. The plan always starts with the base queries, which code builds from
+the request's own words (``build_base_plan``).
 
-A language model rewrites an allowed request into search queries
-(``QueryRewriter``),
-and code checks what it returned (``validate_query_plan``). How many queries to
-ask for depends on the request's variability (``target_query_count``): few
-queries that stay close to the request when variability is low, more queries
-that explore further when it is high.
+A language model may add associative queries after them (``QueryRewriter``):
+searches that keep the mood and change the story, so that a playlist can hold
+songs near the request and not only exact matches. Code checks what it returned
+(``validate_query_plan``). How many to ask for depends on the request's
+variability (``associative_query_count``): none at the lowest variability, more
+as it rises. When the rewriter fails or its answer is invalid, the plan holds
+the base queries alone.
 
 The rewriter sees the request as data under fixed instructions
 (``prompts/query_rewriter.toml``), has no tools and no database, and answers in a
@@ -109,7 +110,7 @@ class RewrittenQueries(StrictModel):
     """What the rewriter must answer with.
 
     Attributes:
-        queries: The rewritten search queries, as the model wrote them. The
+        queries: The associative search queries, as the model wrote them. The
             plan validator checks them.
     """
 
@@ -143,29 +144,36 @@ def load_rewriter_prompt() -> RewriterPrompt:
     )
 
 
-def target_query_count(request: PlaylistRequest, settings: Settings) -> int:
-    """Say how many queries the rewriter must return for a request.
+def associative_query_count(
+    request: PlaylistRequest, settings: Settings, base_count: int
+) -> int:
+    """Say how many associative queries the rewriter must return for a request.
 
-    The count is interpolated between ``query_plan_count_at_min_variability``
-    and ``query_plan_count_at_max_variability`` by where the request's
-    variability lies in the range requests may have, and rounded half up.
+    The count is interpolated between
+    ``associative_query_count_at_min_variability`` and
+    ``associative_query_count_at_max_variability`` by where the request's
+    variability lies in the range requests may have (see
+    ``interpolated_count``), and cut so that the whole plan stays within
+    ``query_plan_max_count``.
 
     Args:
         request: The playlist request, validated with ``settings``.
         settings: Settings that hold the two counts, the largest plan and the
             variability range.
+        base_count: How many base queries the plan already holds; at most
+            ``query_plan_max_count``.
 
     Returns:
-        A count from 1 to ``query_plan_max_count`` that never falls as
-        variability rises.
+        A count from 0 that does not fall as variability rises, unless the
+        largest plan cuts it.
     """
     count = interpolated_count(
         request,
         settings,
-        settings.query_plan_count_at_min_variability,
-        settings.query_plan_count_at_max_variability,
+        settings.associative_query_count_at_min_variability,
+        settings.associative_query_count_at_max_variability,
     )
-    return min(count, settings.query_plan_max_count)
+    return min(count, settings.query_plan_max_count - base_count)
 
 
 def join_words(*parts: str) -> str:
@@ -180,8 +188,8 @@ def join_words(*parts: str) -> str:
     return " ".join(" ".join(parts).split())
 
 
-def build_fallback_plan(request: PlaylistRequest, max_queries: int) -> QueryPlan:
-    """Plan the searches for a request without a model.
+def build_base_plan(request: PlaylistRequest, max_queries: int) -> QueryPlan:
+    """Build the base queries for a request from its own words, without a model.
 
     The queries come in this order: the theme; the theme with the moods, if the
     request has any; the theme with the scenario, if it has one; the theme with
@@ -195,8 +203,7 @@ def build_fallback_plan(request: PlaylistRequest, max_queries: int) -> QueryPlan
         max_queries: Most queries to return; at least 1.
 
     Returns:
-        The distinct queries, theme first, marked as a fallback plan. The
-        request is not changed.
+        The distinct queries, theme first. The request is not changed.
 
     Raises:
         ValueError: If ``max_queries`` is less than 1.
@@ -215,7 +222,7 @@ def build_fallback_plan(request: PlaylistRequest, max_queries: int) -> QueryPlan
     distinct: dict[str, str] = {}
     for text in angles:
         distinct.setdefault(text.casefold(), text)
-    return QueryPlan(queries=list(distinct.values())[:max_queries], fallback_used=True)
+    return QueryPlan(queries=list(distinct.values())[:max_queries])
 
 
 def forbidden_terms(request: PlaylistRequest) -> list[str]:
@@ -281,16 +288,16 @@ def validate_query_plan(
 
 
 class QueryRewriter(Protocol):
-    """What the planner needs from a rewriter: queries for a request."""
+    """What the planner needs from a rewriter: associative queries for a request."""
 
     def rewrite(
         self, request: PlaylistRequest, count: int
     ) -> StructuredResponse[RewrittenQueries]:
-        """Rewrite a request into search queries with one model call.
+        """Write associative search queries for a request with one model call.
 
         Args:
             request: The playlist request.
-            count: How many queries to ask for.
+            count: How many associative queries to ask for.
 
         Returns:
             The queries as the model wrote them, unchecked, with the model that
@@ -300,7 +307,7 @@ class QueryRewriter(Protocol):
 
 
 class LlmQueryRewriter:
-    """Rewrite a request into search queries with a language model.
+    """Write associative search queries for a request with a language model.
 
     One call per rewrite, with no tools, no retries and no conversation
     history. A failed call raises whatever the gateway raises.
@@ -352,11 +359,11 @@ class LlmQueryRewriter:
     def rewrite(
         self, request: PlaylistRequest, count: int
     ) -> StructuredResponse[RewrittenQueries]:
-        """Rewrite a request into search queries with one model call.
+        """Write associative search queries for a request with one model call.
 
         Args:
             request: The playlist request.
-            count: How many queries to ask for.
+            count: How many associative queries to ask for.
 
         Returns:
             The queries as the model wrote them, unchecked, with the model that
@@ -378,7 +385,7 @@ class LlmQueryRewriter:
 
         Args:
             request: The playlist request.
-            count: How many queries to ask for.
+            count: How many associative queries to ask for.
 
         Returns:
             The message to send.
@@ -580,7 +587,7 @@ class RequestGuard:
 
 
 class QueryPlanUnavailable(Exception):
-    """Neither the rewriter nor the deterministic builder could make queries.
+    """The base queries of a request could not be built.
 
     The message is fixed text and never contains the request.
     """
@@ -607,11 +614,12 @@ class RequestChecker(Protocol):
 class PlanningService:
     """Decide whether a request may proceed and, if so, plan its searches.
 
-    One guard call per request. Only an allowed request reaches the rewriter,
-    which is called once. If the rewriter fails or returns an invalid plan, the
-    deterministic plan is used and marked as such: the request is already
-    allowed, so the fallback is safe. Without a rewriter the deterministic plan
-    is used at once, with no model call. A rejection is a result, not an error.
+    One guard call per request. The plan of an allowed request holds the base
+    queries and, when there is a rewriter and the request's variability calls for
+    them, the associative queries of one rewriter call. If the rewriter fails or
+    returns an invalid answer, the associative queries are left out: the request
+    is already allowed, so the base queries alone are safe. A rejection is a
+    result, not an error.
     """
 
     def __init__(
@@ -624,8 +632,8 @@ class PlanningService:
 
         Args:
             guard: Decides whether the request may proceed.
-            rewriter: Rewrites an allowed request into queries, or ``None`` to
-                plan every request with the deterministic builder.
+            rewriter: Writes associative queries for an allowed request, or
+                ``None`` to plan every request with the base queries alone.
             settings: Settings that hold the query counts and limits.
         """
         self.guard = guard
@@ -639,15 +647,13 @@ class PlanningService:
             request: The validated playlist request.
 
         Returns:
-            A rejection with no plan, or an allowed result whose plan comes from
-            the rewriter or, marked ``fallback_used``, from the deterministic
-            builder (which is also the plan when there is no rewriter).
+            A rejection with no plan, or an allowed result whose plan holds the
+            base queries and any associative ones.
 
         Raises:
             GuardrailError: If the guard could not decide. The request is
                 neither allowed nor rejected, and the rewriter is not called.
-            QueryPlanUnavailable: If the rewriter failed and the deterministic
-                plan could not be built either.
+            QueryPlanUnavailable: If the base queries could not be built.
         """
         verdict = self.guard.check(request)
         if verdict.action is PlanningAction.REJECT:
@@ -659,41 +665,62 @@ class PlanningService:
     def queries_for(self, request: PlaylistRequest) -> QueryPlan:
         """Get the search queries for an allowed request.
 
-        The rewriter's answer is checked by ``validate_query_plan``. Any failure
-        of the rewriter, whatever the provider raised, or of that check falls
-        back to the deterministic plan, and is logged by its type only, never its
-        text. Without a rewriter the deterministic plan is returned at once and
-        nothing is logged.
+        The base queries come first, then the associative ones (see
+        ``associative_queries``).
 
         Args:
             request: The validated playlist request.
 
         Returns:
-            The checked rewritten plan, or the fallback plan.
+            The base queries followed by any associative queries.
 
         Raises:
-            QueryPlanUnavailable: If the fallback plan cannot be built.
+            QueryPlanUnavailable: If the base queries cannot be built.
         """
-        if self.rewriter is not None:
-            count = target_query_count(request, self.settings)
-            try:
-                response = self.rewriter.rewrite(request, count)
-                return validate_query_plan(
-                    response.output.queries,
-                    request,
-                    count,
-                    self.settings.query_plan_text_max_length,
-                )
-            except Exception as error:
-                log_event(
-                    logger,
-                    logging.WARNING,
-                    "query_rewrite_failed",
-                    error_type=type(error).__name__,
-                )
         try:
-            return build_fallback_plan(request, self.settings.query_plan_max_count)
+            base = build_base_plan(request, self.settings.query_plan_max_count)
         except ValueError as error:
             raise QueryPlanUnavailable(
                 "No search queries could be made for the request."
             ) from error
+        extra = self.associative_queries(request, len(base.queries))
+        return QueryPlan(queries=[*base.queries, *extra])
+
+    def associative_queries(
+        self, request: PlaylistRequest, base_count: int
+    ) -> list[str]:
+        """Ask the rewriter for the associative queries of a request.
+
+        Nothing is asked when there is no rewriter or the request's variability
+        calls for none. The rewriter's answer is checked by
+        ``validate_query_plan``. Any failure of the rewriter, whatever the
+        provider raised, or of that check gives no associative queries, and is
+        logged by its type only, never its text.
+
+        Args:
+            request: The validated playlist request.
+            base_count: How many base queries the plan holds.
+
+        Returns:
+            The checked associative queries; empty when none were asked for or
+            the rewriter failed.
+        """
+        count = associative_query_count(request, self.settings, base_count)
+        if self.rewriter is None or count == 0:
+            return []
+        try:
+            response = self.rewriter.rewrite(request, count)
+            return validate_query_plan(
+                response.output.queries,
+                request,
+                count,
+                self.settings.query_plan_text_max_length,
+            ).queries
+        except Exception as error:
+            log_event(
+                logger,
+                logging.WARNING,
+                "query_rewrite_failed",
+                error_type=type(error).__name__,
+            )
+            return []
