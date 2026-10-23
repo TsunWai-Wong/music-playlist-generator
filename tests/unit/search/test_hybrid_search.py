@@ -14,6 +14,8 @@ from pop_can.playlist.models import (
     LyricPassage,
     PassageSource,
     RetrievalSignals,
+    SimilarSongs,
+    SimilarSongsStatus,
     SongCandidate,
     SongSummary,
 )
@@ -326,6 +328,15 @@ class FakeSearch:
             raise self.error
         return list(self.candidates)
 
+    def get_similar_songs(self, *args: Any) -> SimilarSongs:
+        """Record the call and return the canned candidates as similar songs."""
+        self.calls.append({"args": args})
+        return SimilarSongs(
+            seed_song_id=args[0],
+            status=SimilarSongsStatus.FOUND,
+            candidates=list(self.candidates),
+        )
+
 
 def make_hybrid(
     text: FakeSearch,
@@ -459,6 +470,17 @@ def test_without_artist_options_the_searches_get_none() -> None:
         assert fake.calls[0]["preferred_singers"] is None
         assert fake.calls[0]["preferred_boost"] is None
         assert fake.calls[0]["avoided_singers"] is None
+
+
+def test_similar_songs_are_asked_of_the_semantic_search_alone() -> None:
+    text, semantic = FakeSearch(), FakeSearch(candidates=[make_candidate(A)])
+
+    result = make_hybrid(text, semantic).get_similar_songs(B, 5, AVOIDED)
+
+    assert result.seed_song_id == B
+    assert [candidate.song.song_id for candidate in result.candidates] == [A]
+    assert semantic.calls == [{"args": (B, 5, AVOIDED)}]
+    assert text.calls == []
 
 
 @pytest.mark.parametrize("failing", ["text", "semantic"])

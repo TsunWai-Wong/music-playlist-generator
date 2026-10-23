@@ -99,6 +99,15 @@ class Settings(BaseSettings):
         openai_base_url: Base URL of the OpenAI API.
         candidate_pool_min: Smallest candidate pool worth evaluating.
         candidate_pool_max: Largest candidate pool sent to evaluation.
+        similar_seed_count_at_min_variability: How many of the best songs in the
+            pool are seeds for a request with the lowest variability; their
+            nearest songs join the pool. 0 adds nothing. At most
+            ``similar_seed_count_at_max_variability``.
+        similar_seed_count_at_max_variability: The same for a request with the
+            highest variability. A request between the two extremes gets a count
+            in proportion to where its variability lies in the request
+            variability range.
+        similar_songs_per_seed: Most songs that each seed brings into the pool.
         revision_limit: Extra attempts allowed after the validator rejects a
             playlist. Each one runs with the lowered standard below.
         revision_match_min_dimension: ``match_min_dimension`` for an extra
@@ -264,6 +273,9 @@ class Settings(BaseSettings):
 
     candidate_pool_min: int = Field(ge=1)
     candidate_pool_max: int = Field(ge=1)
+    similar_seed_count_at_min_variability: int = Field(ge=0)
+    similar_seed_count_at_max_variability: int = Field(ge=0)
+    similar_songs_per_seed: int = Field(ge=1)
     revision_limit: int = Field(ge=0, le=1)
     revision_match_min_dimension: float = Field(ge=0, le=1, allow_inf_nan=False)
     revision_candidates_per_song: float = Field(ge=1, allow_inf_nan=False)
@@ -375,6 +387,27 @@ class Settings(BaseSettings):
         if self.candidate_pool_min > self.candidate_pool_max:
             raise ValueError(
                 "CANDIDATE_POOL_MIN must not be greater than CANDIDATE_POOL_MAX"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def check_similar_seed_counts(self) -> Self:
+        """Reject seed counts that fall as variability rises.
+
+        Returns:
+            The validated settings.
+
+        Raises:
+            ValueError: If ``similar_seed_count_at_min_variability`` is greater
+                than ``similar_seed_count_at_max_variability``.
+        """
+        if (
+            self.similar_seed_count_at_min_variability
+            > self.similar_seed_count_at_max_variability
+        ):
+            raise ValueError(
+                "SIMILAR_SEED_COUNT_AT_MIN_VARIABILITY must not be greater than "
+                "SIMILAR_SEED_COUNT_AT_MAX_VARIABILITY"
             )
         return self
 

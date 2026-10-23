@@ -90,6 +90,9 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.gemini_api_key is None
     assert settings.candidate_pool_min == 30
     assert settings.candidate_pool_max == 100
+    assert settings.similar_seed_count_at_min_variability == 0
+    assert settings.similar_seed_count_at_max_variability == 3
+    assert settings.similar_songs_per_seed == 5
     assert settings.revision_limit == 1
     assert settings.revision_match_min_dimension == 0.3
     assert settings.revision_candidates_per_song == 3.0
@@ -170,6 +173,19 @@ def test_defaults_load_from_an_empty_environment() -> None:
         ),
         ("CANDIDATE_POOL_MIN", "10", "candidate_pool_min", 10),
         ("CANDIDATE_POOL_MAX", "60", "candidate_pool_max", 60),
+        (
+            "SIMILAR_SEED_COUNT_AT_MIN_VARIABILITY",
+            "1",
+            "similar_seed_count_at_min_variability",
+            1,
+        ),
+        (
+            "SIMILAR_SEED_COUNT_AT_MAX_VARIABILITY",
+            "5",
+            "similar_seed_count_at_max_variability",
+            5,
+        ),
+        ("SIMILAR_SONGS_PER_SEED", "8", "similar_songs_per_seed", 8),
         ("REVISION_LIMIT", "0", "revision_limit", 0),
         (
             "REVISION_MATCH_MIN_DIMENSION",
@@ -352,6 +368,23 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
         ),
         ({"CANDIDATE_POOL_MIN": "0"}, "candidate_pool_min"),
         ({"CANDIDATE_POOL_MAX": "0"}, "candidate_pool_max"),
+        (
+            {"SIMILAR_SEED_COUNT_AT_MIN_VARIABILITY": "-1"},
+            "similar_seed_count_at_min_variability",
+        ),
+        (
+            {"SIMILAR_SEED_COUNT_AT_MAX_VARIABILITY": "-1"},
+            "similar_seed_count_at_max_variability",
+        ),
+        (
+            {
+                "SIMILAR_SEED_COUNT_AT_MIN_VARIABILITY": "4",
+                "SIMILAR_SEED_COUNT_AT_MAX_VARIABILITY": "3",
+            },
+            "SIMILAR_SEED_COUNT_AT_MIN_VARIABILITY must not be greater than "
+            "SIMILAR_SEED_COUNT_AT_MAX_VARIABILITY",
+        ),
+        ({"SIMILAR_SONGS_PER_SEED": "0"}, "similar_songs_per_seed"),
         ({"REVISION_LIMIT": "2"}, "revision_limit"),
         ({"REVISION_LIMIT": "-1"}, "revision_limit"),
         ({"REVISION_MATCH_MIN_DIMENSION": "-0.1"}, "revision_match_min_dimension"),

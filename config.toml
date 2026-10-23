@@ -19,6 +19,18 @@ evaluation_results_dir = "pop_can/evals/results"
 candidate_pool_min = 30
 candidate_pool_max = 100
 
+# How a request's variability widens the pool with songs that are close to the
+# best results. After the queries are merged, the first N songs of the pool are
+# seeds, and the songs nearest to each seed (by embedding) join the pool as one
+# more source beside the queries. N is the first count for a request with the
+# lowest variability, the second for the highest, and in proportion in between,
+# so 0 at the lowest means nothing is added. Each seed brings at most
+# similar_songs_per_seed songs. Starting values, not calibrated: check how many of
+# these songs reach a playlist.
+similar_seed_count_at_min_variability = 0
+similar_seed_count_at_max_variability = 3
+similar_songs_per_seed = 5
+
 # When the validator rejects the first playlist (too few songs matched), the
 # workflow tries again at most revision_limit times (0 or 1) with a lower
 # standard: a song counts as a match when every dimension scores at least

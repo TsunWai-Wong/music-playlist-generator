@@ -26,7 +26,6 @@ wrong without quoting the request or the answer, so they are safe to log.
 
 import json
 import logging
-import math
 import tomllib
 from collections.abc import Sequence
 from enum import StrEnum
@@ -56,7 +55,7 @@ from pop_can.playlist.models import (
     StrictModel,
 )
 from pop_can.playlist.prompts import load_prompt
-from pop_can.playlist.ranking import variability_position
+from pop_can.playlist.ranking import interpolated_count
 
 logger = logging.getLogger(__name__)
 
@@ -160,10 +159,12 @@ def target_query_count(request: PlaylistRequest, settings: Settings) -> int:
         A count from 1 to ``query_plan_max_count`` that never falls as
         variability rises.
     """
-    lowest = settings.query_plan_count_at_min_variability
-    highest = settings.query_plan_count_at_max_variability
-    position = variability_position(request, settings)
-    count = math.floor(lowest + position * (highest - lowest) + 0.5)
+    count = interpolated_count(
+        request,
+        settings,
+        settings.query_plan_count_at_min_variability,
+        settings.query_plan_count_at_max_variability,
+    )
     return min(count, settings.query_plan_max_count)
 
 

@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from pop_can.monitoring import get_tracer, set_documents
-from pop_can.playlist.models import RetrievalSignals, SongCandidate
+from pop_can.playlist.models import RetrievalSignals, SimilarSongs, SongCandidate
 from pop_can.search.text_search import TextSearch
 from pop_can.search.vector_search import VectorSearch
 
@@ -237,6 +237,30 @@ class HybridSearch:
                 scores=[candidate.signals.fused_score or 0.0 for candidate in results],
             )
             return results
+
+    def get_similar_songs(
+        self,
+        song_id: int,
+        num_results: int,
+        avoided_singers: list[str] | None = None,
+    ) -> SimilarSongs:
+        """Find the songs whose embeddings are nearest to a seed song's.
+
+        Only the semantic search can do this, so it is asked directly; see
+        ``VectorSearch.get_similar_songs``.
+
+        Args:
+            song_id: The seed song.
+            num_results: Most songs to return.
+            avoided_singers: Singers whose songs must not be returned.
+
+        Returns:
+            The seed's id, what became of the search, and the similar songs
+            best first.
+        """
+        return self.vector_searcher.get_similar_songs(
+            song_id, num_results, avoided_singers
+        )
 
 
 def trace_document(candidate: SongCandidate) -> dict[str, Any]:

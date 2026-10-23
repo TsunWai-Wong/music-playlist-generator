@@ -20,6 +20,7 @@ from pop_can.playlist.models import (
 )
 from pop_can.playlist.ranking import (
     RankingFeature,
+    interpolated_count,
     rank_candidates,
     ranking_weights,
 )
@@ -128,6 +129,27 @@ def test_the_weights_lie_between_the_two_sets_in_proportion_to_variability(
         RankingFeature.MOOD: pytest.approx(mood),
         RankingFeature.SCENARIO: pytest.approx(scenario),
     }
+
+
+@pytest.mark.parametrize(
+    ("variability", "expected"),
+    [(0.0, 2), (0.1, 2), (0.125, 3), (0.5, 4), (0.9, 6), (1.0, 6)],
+)
+def test_a_count_is_interpolated_and_rounded_half_up(
+    variability: float, expected: int
+) -> None:
+    """Counts of 2 and 6 meet at 4 halfway, and 2.5 rounds up to 3."""
+    count = interpolated_count(
+        make_request(variability), make_settings(), at_min=2, at_max=6
+    )
+
+    assert count == expected
+
+
+def test_a_count_of_zero_at_the_lowest_variability_stays_zero_there() -> None:
+    count = interpolated_count(make_request(0.0), make_settings(), at_min=0, at_max=3)
+
+    assert count == 0
 
 
 def test_the_position_is_relative_to_the_configured_variability_range() -> None:

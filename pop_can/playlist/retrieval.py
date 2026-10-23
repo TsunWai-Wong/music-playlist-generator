@@ -16,6 +16,12 @@ taken in turn, best first, and the places left are filled by combined score. All
 queries count the same. ``docs/CANDIDATE_POOL_EXAMPLE.md`` walks through an
 example.
 
+The higher a request's variability, the more of the best songs in the pool become
+seeds (``similar_results``). The songs nearest to each seed join the merge as one
+more source, named ``s1``, ``s2``, ... after the seed's place in the pool. Their
+signals say how close they are to the seed, not how well they fit a query, so
+they add nothing to a song's pool score.
+
 ``CandidateRetriever`` is what the rest of the application uses: it builds the
 searches from ``Settings``, builds the pool, and gives a song that only the
 semantic search found its full lyrics as its one passage, because vector search
@@ -38,6 +44,7 @@ from pop_can.playlist.models import (
     RetrievalQuery,
     SongCandidate,
 )
+from pop_can.playlist.ranking import interpolated_count
 from pop_can.search.gemini_embedder import GeminiEmbedder
 from pop_can.search.hybrid_search import HybridSearch
 from pop_can.search.text_search import TextSearch
@@ -207,6 +214,51 @@ def merge_query_results(
     return [pooled[song_id] for song_id in [*claimed, *others][:pool_max]]
 
 
+def similar_results(
+    request: PlaylistRequest,
+    pool: Sequence[SongCandidate],
+    searcher: HybridSearch,
+    settings: Settings,
+) -> list[QueryResult]:
+    """Find the songs nearest to the best songs of a pool.
+
+    The number of seeds depends on the request's variability (see
+    ``interpolated_count``); none is searched at the lowest variability. The
+    seeds are the first songs of the pool. The artists to avoid are left out,
+    and the preferred artists play no part, because the songs are chosen by
+    their closeness to the seed.
+
+    Args:
+        request: The validated playlist request.
+        pool: The merged pool, best first.
+        searcher: The hybrid search to ask for similar songs.
+        settings: Settings that supply the seed counts and the songs per seed.
+
+    Returns:
+        One result per seed that has similar songs, in the seed's order. Its
+        query is named ``s`` and the seed's place in the pool, counted from 1.
+    """
+    seed_count = interpolated_count(
+        request,
+        settings,
+        settings.similar_seed_count_at_min_variability,
+        settings.similar_seed_count_at_max_variability,
+    )
+    results: list[QueryResult] = []
+    for place, seed in enumerate(pool[:seed_count], start=1):
+        similar = searcher.get_similar_songs(
+            seed.song.song_id,
+            settings.similar_songs_per_seed,
+            avoided_singers=request.avoid_artists or None,
+        )
+        if similar.candidates:
+            query = RetrievalQuery(
+                query_id=f"s{place}", text=f"similar to {seed.song.title}"
+            )
+            results.append((query, similar.candidates))
+    return results
+
+
 def build_candidate_pool(
     request: PlaylistRequest,
     plan: QueryPlan,
@@ -218,16 +270,18 @@ def build_candidate_pool(
     Runs the plan's queries (see ``retrieval_queries``) one after the other.
     Each search fetches up to ``candidate_pool_max`` songs, so one query alone
     could fill the pool, and the results are merged by ``merge_query_results``.
-    The preferred artists of each query lift their songs, and the artists to
-    avoid are left out of every search. A pool shorter than
-    ``candidate_pool_min`` is returned as it is; judging it thin is left to the
-    caller.
+    The songs nearest to the best of them (see ``similar_results``) are then
+    merged in as more sources, and the pool is cut again. The preferred artists
+    of each query lift their songs, and the artists to avoid are left out of
+    every search. A pool shorter than ``candidate_pool_min`` is returned as it
+    is; judging it thin is left to the caller.
 
     Args:
         request: The validated playlist request.
         plan: The search texts to run.
         searcher: The hybrid search to run each query on.
-        settings: Settings that supply the pool, passage and boost limits.
+        settings: Settings that supply the pool, passage, boost and
+            similar-song limits.
 
     Returns:
         At most ``candidate_pool_max`` candidates, every query's best results
@@ -250,8 +304,13 @@ def build_candidate_pool(
         )
         for query in retrieval_queries(request, plan)
     ]
-    return merge_query_results(
+    pool = merge_query_results(
         results, settings.candidate_pool_max, settings.passage_max_count
+    )
+    return merge_query_results(
+        [*results, *similar_results(request, pool, searcher, settings)],
+        settings.candidate_pool_max,
+        settings.passage_max_count,
     )
 
 

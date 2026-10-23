@@ -24,6 +24,8 @@ from pop_can.playlist.models import (
     QueryPlan,
     RetrievalQuery,
     RetrievalSignals,
+    SimilarSongs,
+    SimilarSongsStatus,
     SongCandidate,
     SongSummary,
 )
@@ -62,8 +64,8 @@ def make_settings(**overrides: object) -> Settings:
 
     Returns:
         The settings. The pool defaults to 1 to 5 songs so that the cap is
-        easy to see, and the fallback plan to the three queries of the worked
-        example.
+        easy to see, the fallback plan to the three queries of the worked
+        example, and no similar songs are searched.
     """
     fields = {
         "candidate_pool_min": 1,
@@ -71,6 +73,8 @@ def make_settings(**overrides: object) -> Settings:
         "query_plan_max_count": 3,
         "query_plan_count_at_min_variability": 1,
         "query_plan_count_at_max_variability": 1,
+        "similar_seed_count_at_min_variability": 0,
+        "similar_seed_count_at_max_variability": 0,
     } | overrides
     return Settings(_env_file=None, **fields)  # type: ignore[arg-type]
 
@@ -513,13 +517,18 @@ class FakeHybridSearch:
     Attributes:
         results: What a search for each query text returns; any other query
             returns nothing.
+        similar: The songs nearest to each seed song id; any other seed has
+            none.
         error: Raised by every search instead, if set.
         calls: The query and the options of every search made.
+        similar_calls: The seed and the options of every similar-songs search.
     """
 
     results: dict[str, list[SongCandidate]] = field(default_factory=dict)
+    similar: dict[int, list[SongCandidate]] = field(default_factory=dict)
     error: Exception | None = None
     calls: list[dict[str, Any]] = field(default_factory=list)
+    similar_calls: list[dict[str, Any]] = field(default_factory=list)
 
     def search(self, query: str, **options: Any) -> list[SongCandidate]:
         """Record the call and return copies of the canned candidates."""
@@ -530,21 +539,63 @@ class FakeHybridSearch:
             candidate.model_copy(deep=True) for candidate in self.results.get(query, [])
         ]
 
+    def get_similar_songs(
+        self,
+        song_id: int,
+        num_results: int,
+        avoided_singers: list[str] | None = None,
+    ) -> SimilarSongs:
+        """Record the call and return copies of the canned neighbours."""
+        self.similar_calls.append(
+            {
+                "song_id": song_id,
+                "num_results": num_results,
+                "avoided_singers": avoided_singers,
+            }
+        )
+        return SimilarSongs(
+            seed_song_id=song_id,
+            status=SimilarSongsStatus.FOUND,
+            candidates=[
+                candidate.model_copy(deep=True)
+                for candidate in self.similar.get(song_id, [])
+            ],
+        )
+
 
 def make_searcher(
-    results: list[QueryResult] | None = None, error: Exception | None = None
+    results: list[QueryResult] | None = None,
+    error: Exception | None = None,
+    similar: dict[int, list[SongCandidate]] | None = None,
 ) -> FakeHybridSearch:
     """Build a fake search that answers with the given query results.
 
     Args:
         results: The candidates to return for each query.
         error: An error to raise from every search, if any.
+        similar: The candidates to return for each seed song id.
 
     Returns:
         The fake.
     """
     table = {query.text: list(candidates) for query, candidates in results or []}
-    return FakeHybridSearch(results=table, error=error)
+    return FakeHybridSearch(results=table, similar=similar or {}, error=error)
+
+
+def make_neighbour(song_id: int, rank: int) -> SongCandidate:
+    """Build what a similar-songs search returns for a fictional song.
+
+    Args:
+        song_id: The song's id.
+        rank: Its 1-based rank among the seed's neighbours.
+
+    Returns:
+        The candidate, with a semantic rank and score against the seed only.
+    """
+    return SongCandidate(
+        song=SongSummary(song_id=song_id, title=f"Song {song_id}"),
+        signals=RetrievalSignals(semantic_score=1 - rank / 100, semantic_rank=rank),
+    )
 
 
 def make_request(settings: Settings, **overrides: object) -> PlaylistRequest:
@@ -692,6 +743,122 @@ def test_an_error_from_a_search_is_not_swallowed() -> None:
 
     with pytest.raises(RuntimeError, match="search down"):
         build_pool(searcher, make_settings())
+
+
+def similar_settings(**overrides: object) -> Settings:
+    """Build settings that use up to two seeds of two songs each.
+
+    Args:
+        overrides: Settings that replace these.
+
+    Returns:
+        Settings with room for the worked example and its neighbours.
+    """
+    fields = {
+        "candidate_pool_max": 10,
+        "similar_seed_count_at_max_variability": 2,
+        "similar_songs_per_seed": 2,
+    } | overrides
+    return make_settings(**fields)
+
+
+def example_neighbours() -> dict[int, list[SongCandidate]]:
+    """Give the nearest songs to the two best songs of the worked example.
+
+    Returns:
+        Song 101 has the neighbours 201 and 202; song 102 has 203 and 103, which
+        the theme query also found.
+    """
+    return {
+        101: [make_neighbour(201, 1), make_neighbour(202, 2)],
+        102: [make_neighbour(203, 1), make_neighbour(103, 2)],
+    }
+
+
+@pytest.mark.parametrize(
+    ("variability", "seeds"), [(0.0, []), (0.5, [101]), (1.0, [101, 102])]
+)
+def test_the_best_songs_of_the_pool_are_the_seeds_as_variability_rises(
+    variability: float, seeds: list[int]
+) -> None:
+    searcher = make_searcher(example_results())
+
+    build_pool(searcher, similar_settings(), variability=variability)
+
+    assert [call["song_id"] for call in searcher.similar_calls] == seeds
+
+
+def test_each_seed_brings_the_configured_number_of_songs() -> None:
+    searcher = make_searcher(example_results())
+
+    build_pool(searcher, similar_settings(similar_songs_per_seed=7), variability=1.0)
+
+    assert {call["num_results"] for call in searcher.similar_calls} == {7}
+
+
+def test_avoided_artists_are_left_out_of_the_similar_songs() -> None:
+    searcher = make_searcher(example_results())
+
+    build_pool(
+        searcher, similar_settings(), variability=1.0, avoid_artists=["Mira Stone"]
+    )
+
+    assert [call["avoided_singers"] for call in searcher.similar_calls] == [
+        ["Mira Stone"]
+    ] * 2
+
+
+def test_absent_avoided_artists_are_passed_as_none() -> None:
+    searcher = make_searcher(example_results())
+
+    build_pool(searcher, similar_settings(), variability=1.0)
+
+    assert [call["avoided_singers"] for call in searcher.similar_calls] == [None] * 2
+
+
+def test_similar_songs_join_the_pool_as_sources_of_their_own() -> None:
+    searcher = make_searcher(example_results(), similar=example_neighbours())
+
+    pool = build_pool(searcher, similar_settings(), variability=1.0)
+
+    assert song_ids(pool) == [101, 102, 106, 201, 203, 105, 202, 103, 104]
+
+
+def test_no_variability_leaves_the_pool_as_the_queries_made_it() -> None:
+    searcher = make_searcher(example_results(), similar=example_neighbours())
+
+    pool = build_pool(searcher, similar_settings(), variability=0.0)
+
+    assert song_ids(pool) == POOL_ORDER
+
+
+def test_a_similar_song_keeps_only_how_close_it_is_to_its_seed() -> None:
+    searcher = make_searcher(example_results(), similar=example_neighbours())
+
+    pool = by_id(build_pool(searcher, similar_settings(), variability=1.0))
+
+    [hit] = pool[201].hits
+    assert hit.query_id == "s1"
+    assert hit.signals == RetrievalSignals(semantic_score=0.99, semantic_rank=1)
+    assert pool[201].pool_score == 0.0
+
+
+def test_a_similar_song_adds_nothing_to_the_score_of_a_song_a_query_found() -> None:
+    searcher = make_searcher(example_results(), similar=example_neighbours())
+
+    pool = by_id(build_pool(searcher, similar_settings(), variability=1.0))
+
+    assert [hit.query_id for hit in pool[103].hits] == ["q1", "s2"]
+    assert pool[103].pool_score == pytest.approx(rrf(3))
+    assert pool[103].signals.fused_score == pytest.approx(rrf(3))
+
+
+def test_a_seed_without_similar_songs_takes_no_place_and_keeps_the_names() -> None:
+    searcher = make_searcher(example_results(), similar={102: [make_neighbour(203, 1)]})
+
+    pool = by_id(build_pool(searcher, similar_settings(), variability=1.0))
+
+    assert [hit.query_id for hit in pool[203].hits] == ["s2"]
 
 
 class FakeSongs:
