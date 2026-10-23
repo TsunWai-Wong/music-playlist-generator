@@ -43,7 +43,7 @@ from pydantic import (
 )
 
 from pop_can.agent.providers.errors import ErrorClass, classify_error
-from pop_can.config import DeciderApi, NonBlankStr
+from pop_can.config import DeciderApi, NonBlankStr, Settings
 
 Probability = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 
@@ -483,3 +483,31 @@ class RetryingDecider:
         """
         full = self.backoff_seconds * 2 ** (attempt - 1)
         return full / 2 + random.uniform(0, full / 2)
+
+
+def build_decider(settings: Settings) -> Decider:
+    """Build the decider that the settings name, retrying while it is rate limited.
+
+    The evaluator and the request guardrail both ask this decider, so they are
+    built the same way: the same URL, key, model, timeout and retry limits.
+
+    Args:
+        settings: Settings that hold the decider's API, URL, key, model and
+            gateway, the timeout and the retry limits.
+
+    Returns:
+        An HTTP decider wrapped in a retry for rate limits.
+    """
+    http_decider = HttpDecider(
+        base_url=settings.decider_url,
+        timeout=settings.evaluator_timeout_seconds,
+        model=settings.evaluator_model,
+        api_key=settings.decider_api_key,
+        api=settings.decider_api,
+        gateway_id=settings.decider_gateway_id,
+    )
+    return RetryingDecider(
+        http_decider,
+        max_attempts=settings.evaluator_max_attempts,
+        backoff_seconds=settings.evaluator_backoff_seconds,
+    )
