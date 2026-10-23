@@ -40,7 +40,11 @@ from pop_can.playlist.planning import (
     GuardrailFailure,
     QueryPlanUnavailable,
 )
-from pop_can.playlist.ranking import RankedCandidate, rank_candidates
+from pop_can.playlist.ranking import (
+    RankedCandidate,
+    rank_candidates,
+    variability_position,
+)
 
 
 class WorkflowFailureCode(StrEnum):
@@ -396,9 +400,10 @@ class EvaluateStage(Stage):
                 retryable=any(failure.retryable for failure in batch.failures),
             )
 
+        position = variability_position(state.request, self.settings)
         judged = {
             song_id: item.model_copy(
-                update={"match": item.scores.is_match(self.settings)}
+                update={"match": item.scores.is_match(self.settings, position)}
             )
             for song_id, item in scored.items()
         }

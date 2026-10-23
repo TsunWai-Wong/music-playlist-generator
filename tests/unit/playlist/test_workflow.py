@@ -133,6 +133,8 @@ def make_settings(**overrides: object) -> Settings:
 def make_request(song_count: int) -> PlaylistRequest:
     """Build a request that asks about the theme, mood and scenario.
 
+    Its variability is the lowest, where the theme limit is the usual one.
+
     Args:
         song_count: How many songs to ask for.
 
@@ -145,6 +147,7 @@ def make_request(song_count: int) -> PlaylistRequest:
             "song_count": song_count,
             "mood": ["calm"],
             "scenario": "late-night driving",
+            "variability": 0.0,
         },
         context=make_settings(),
     )
@@ -710,7 +713,7 @@ def test_a_revision_attempt_asks_neither_the_guardrail_nor_the_rewriter_again() 
     """Both models run once per request, however many attempts it takes."""
     world = World()
     guard = FakeGuard(GUARD_ALLOWS)
-    rewriter = FakeRewriter(["one", "two", "three", "four"])
+    rewriter = FakeRewriter(["one", "two"])
     world.planner = PlanningService(guard, rewriter, world.settings)
 
     playlist = world.workflow().run(make_request(6))
@@ -721,7 +724,7 @@ def test_a_revision_attempt_asks_neither_the_guardrail_nor_the_rewriter_again() 
     assert len(rewriter.calls) == 1
     plans = world.retriever.plans
     assert len(plans) == 2 and plans[0] is plans[1]
-    assert plans[0].queries == ["one", "two", "three", "four"]
+    assert plans[0].queries == ["one", "two"]
 
 
 def test_a_rejected_request_stops_before_every_other_stage() -> None:

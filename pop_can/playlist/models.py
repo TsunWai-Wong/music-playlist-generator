@@ -640,25 +640,36 @@ class EvaluationScores(StrictModel):
     artist_preference: Score | None = None
     qualification: Score
 
-    def is_match(self, settings: Settings) -> bool:
+    def is_match(self, settings: Settings, variability_position: float) -> bool:
         """Say whether these scores make a song a match for the request.
 
-        The qualification must reach ``match_min_qualification`` and the theme,
-        mood and scenario that were scored must each reach
-        ``match_min_dimension``. A dimension that is ``None`` was not asked
-        about and is not checked. The artist preference is not checked.
+        The qualification must reach ``match_min_qualification`` and the mood
+        and scenario that were scored must each reach ``match_min_dimension``.
+        The theme must reach a limit that falls from ``match_min_dimension`` to
+        ``match_min_theme_at_max_variability`` as the request's variability
+        rises. A dimension that is ``None`` was not asked about and is not
+        checked. The artist preference is not checked.
 
         Args:
-            settings: Settings that hold the two limits.
+            settings: Settings that hold the limits.
+            variability_position: Where the request's variability lies in the
+                range requests may have: 0 for the lowest, 1 for the highest
+                (see ``pop_can.playlist.ranking.variability_position``).
 
         Returns:
             ``True`` if the song counts as a match.
         """
-        dimensions = (self.theme, self.mood, self.scenario)
-        return self.qualification >= settings.match_min_qualification and all(
-            score >= settings.match_min_dimension
-            for score in dimensions
-            if score is not None
+        at_min = settings.match_min_dimension
+        at_max = settings.match_min_theme_at_max_variability
+        theme_min = (1 - variability_position) * at_min + variability_position * at_max
+        return (
+            self.qualification >= settings.match_min_qualification
+            and self.theme >= theme_min
+            and all(
+                score >= at_min
+                for score in (self.mood, self.scenario)
+                if score is not None
+            )
         )
 
 

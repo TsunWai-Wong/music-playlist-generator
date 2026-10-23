@@ -81,17 +81,61 @@ def test_is_match_compares_the_scores_with_the_limits(
     scores: EvaluationScores, expected: bool
 ) -> None:
     """A song matches when it qualifies and every scored dimension reaches its limit."""
-    assert scores.is_match(make_settings()) is expected
+    assert scores.is_match(make_settings(), variability_position=0.0) is expected
 
 
 def test_the_same_scores_match_under_one_limit_and_not_another() -> None:
     """Changing a limit changes the match without a new evaluation."""
     scores = scores_with(qualification=0.7)
 
-    assert scores.is_match(make_settings(match_min_qualification=0.5))
-    assert not scores.is_match(make_settings(match_min_qualification=0.9))
-    assert scores.is_match(make_settings(match_min_dimension=0.8))
-    assert not scores.is_match(make_settings(match_min_dimension=0.81))
+    assert scores.is_match(make_settings(match_min_qualification=0.5), 0.0)
+    assert not scores.is_match(make_settings(match_min_qualification=0.9), 0.0)
+    assert scores.is_match(
+        make_settings(match_min_dimension=0.8, match_min_theme_at_max_variability=0.8),
+        0.0,
+    )
+    assert not scores.is_match(
+        make_settings(match_min_dimension=0.81, match_min_theme_at_max_variability=0.8),
+        0.0,
+    )
+
+
+@pytest.mark.parametrize(
+    ("variability_position", "theme", "expected"),
+    [
+        (0.0, 0.39, False),
+        (0.0, 0.4, True),
+        (0.5, 0.29, False),
+        (0.5, 0.31, True),
+        (1.0, 0.19, False),
+        (1.0, 0.2, True),
+    ],
+)
+def test_the_theme_limit_falls_as_variability_rises(
+    variability_position: float, theme: float, expected: bool
+) -> None:
+    """The limit runs from 0.4 to 0.2, so halfway it is 0.3."""
+    settings = make_settings(match_min_theme_at_max_variability=0.2)
+
+    scores = scores_with(theme=theme)
+
+    assert scores.is_match(settings, variability_position) is expected
+
+
+@pytest.mark.parametrize("dimension", ["mood", "scenario"])
+def test_mood_and_scenario_keep_their_limit_at_high_variability(
+    dimension: str,
+) -> None:
+    settings = make_settings(match_min_theme_at_max_variability=0.2)
+
+    assert not scores_with(**{dimension: 0.39}).is_match(settings, 1.0)
+    assert scores_with(**{dimension: 0.4}).is_match(settings, 1.0)
+
+
+def test_a_weak_theme_cannot_save_a_disqualified_song_at_high_variability() -> None:
+    settings = make_settings(match_min_theme_at_max_variability=0.2)
+
+    assert not scores_with(theme=0.3, qualification=0.3).is_match(settings, 1.0)
 
 
 @pytest.mark.parametrize("value", [-0.1, 1.1])

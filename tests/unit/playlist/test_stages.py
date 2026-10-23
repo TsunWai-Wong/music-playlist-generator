@@ -75,6 +75,8 @@ def make_settings(**overrides: object) -> Settings:
 def make_request(song_count: int = 2) -> PlaylistRequest:
     """Build a request that asks about the theme only.
 
+    Its variability is the lowest, where the theme limit is the usual one.
+
     Args:
         song_count: How many songs to ask for.
 
@@ -82,7 +84,7 @@ def make_request(song_count: int = 2) -> PlaylistRequest:
         The validated request.
     """
     return PlaylistRequest.model_validate(
-        {"theme": "starting over", "song_count": song_count},
+        {"theme": "starting over", "song_count": song_count, "variability": 0.0},
         context=make_settings(),
     )
 
@@ -525,7 +527,9 @@ def test_a_lowered_standard_does_not_admit_a_song_the_qualification_rejects() ->
     unsuitable = make_evaluated(1, make_scores(0.95, qualification=0.3), match=False)
 
     no_dimension_bar = make_settings(
-        match_min_dimension=0.0, revision_match_min_dimension=0.0
+        match_min_dimension=0.0,
+        match_min_theme_at_max_variability=0.0,
+        revision_match_min_dimension=0.0,
     )
 
     state = EvaluateStage(FakeEvaluator({}, limit=0), no_dimension_bar).run(

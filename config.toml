@@ -204,8 +204,17 @@ query_guard_allow_threshold = 0.5
 # mood, scenario) scores at least match_min_dimension. The artist preference is
 # not checked. Starting values: calibrate them against the labeled set, and again
 # if the model or the levels change.
+#
+# The theme has a looser limit as variability rises, so that a song with the right
+# mood but a weaker theme can count when the request wants variety. The theme
+# limit is match_min_dimension for a request with the lowest variability,
+# match_min_theme_at_max_variability for the highest, and in proportion in
+# between. It may not exceed match_min_dimension. Mood and scenario keep
+# match_min_dimension. Starting value, not calibrated: read the songs that pass
+# only because of it.
 match_min_qualification = 0.5
 match_min_dimension = 0.4
+match_min_theme_at_max_variability = 0.2
 
 # How the theme, mood and scenario scores of a matched song are combined into the
 # score that ranks it: a weighted average, so only the ratio between the weights

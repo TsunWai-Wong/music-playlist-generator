@@ -34,6 +34,7 @@ from pop_can.playlist.models import (
     SongCandidate,
 )
 from pop_can.playlist.prompts import load_prompt
+from pop_can.playlist.ranking import variability_position
 
 
 def load_questions() -> dict[str, DeciderQuestion]:
@@ -218,5 +219,7 @@ def evaluated_from_response(
         qualification=points["qualification"],
     )
     return EvaluatedCandidate(
-        candidate=candidate, scores=scores, match=scores.is_match(settings)
+        candidate=candidate,
+        scores=scores,
+        match=scores.is_match(settings, variability_position(request, settings)),
     )

@@ -215,6 +215,12 @@ class Settings(BaseSettings):
         match_min_dimension: Lowest score, from 0 to 1, that every dimension the
             request asked about (theme, mood, scenario) may have for an
             evaluated song to count as a match.
+        match_min_theme_at_max_variability: Lowest theme score for a request
+            with the highest variability. A request between the two extremes
+            gets a limit in proportion to where its variability lies in the
+            request variability range, from ``match_min_dimension`` at the
+            lowest. At most ``match_min_dimension``. Mood and scenario keep
+            ``match_min_dimension``.
         ranking_weight_theme_at_min_variability: Weight of the theme score in
             a song's ranking score for a request with the lowest variability.
             Above 0, because the theme is always scored.
@@ -325,6 +331,7 @@ class Settings(BaseSettings):
 
     match_min_qualification: float = Field(ge=0, le=1, allow_inf_nan=False)
     match_min_dimension: float = Field(ge=0, le=1, allow_inf_nan=False)
+    match_min_theme_at_max_variability: float = Field(ge=0, le=1, allow_inf_nan=False)
 
     ranking_weight_theme_at_min_variability: float = Field(gt=0, allow_inf_nan=False)
     ranking_weight_mood_at_min_variability: float = Field(ge=0, allow_inf_nan=False)
@@ -408,6 +415,24 @@ class Settings(BaseSettings):
             raise ValueError(
                 "SIMILAR_SEED_COUNT_AT_MIN_VARIABILITY must not be greater than "
                 "SIMILAR_SEED_COUNT_AT_MAX_VARIABILITY"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def check_theme_limit(self) -> Self:
+        """Reject a theme limit that rises with variability.
+
+        Returns:
+            The validated settings.
+
+        Raises:
+            ValueError: If ``match_min_theme_at_max_variability`` is greater
+                than ``match_min_dimension``.
+        """
+        if self.match_min_theme_at_max_variability > self.match_min_dimension:
+            raise ValueError(
+                "MATCH_MIN_THEME_AT_MAX_VARIABILITY must not be greater than "
+                "MATCH_MIN_DIMENSION"
             )
         return self
 

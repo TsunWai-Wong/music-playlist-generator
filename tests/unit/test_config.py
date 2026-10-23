@@ -130,6 +130,7 @@ def test_defaults_load_from_an_empty_environment() -> None:
     assert settings.query_guard_allow_threshold == 0.5
     assert settings.match_min_qualification == 0.5
     assert settings.match_min_dimension == 0.4
+    assert settings.match_min_theme_at_max_variability == 0.2
     assert settings.ranking_weight_theme_at_min_variability == 0.6
     assert settings.ranking_weight_mood_at_min_variability == 0.2
     assert settings.ranking_weight_scenario_at_min_variability == 0.2
@@ -260,6 +261,12 @@ def test_defaults_load_from_an_empty_environment() -> None:
         ("QUERY_GUARD_ALLOW_THRESHOLD", "1", "query_guard_allow_threshold", 1.0),
         ("MATCH_MIN_QUALIFICATION", "0.7", "match_min_qualification", 0.7),
         ("MATCH_MIN_DIMENSION", "0.5", "match_min_dimension", 0.5),
+        (
+            "MATCH_MIN_THEME_AT_MAX_VARIABILITY",
+            "0.1",
+            "match_min_theme_at_max_variability",
+            0.1,
+        ),
         (
             "RANKING_WEIGHT_MOOD_AT_MAX_VARIABILITY",
             "1",
@@ -488,6 +495,19 @@ def test_dotenv_file_is_loaded_and_environment_takes_precedence(
         ({"MATCH_MIN_DIMENSION": "1.1"}, "match_min_dimension"),
         ({"MATCH_MIN_DIMENSION": "-0.1"}, "match_min_dimension"),
         ({"MATCH_MIN_DIMENSION": "nan"}, "match_min_dimension"),
+        (
+            {"MATCH_MIN_THEME_AT_MAX_VARIABILITY": "-0.1"},
+            "match_min_theme_at_max_variability",
+        ),
+        (
+            {"MATCH_MIN_THEME_AT_MAX_VARIABILITY": "nan"},
+            "match_min_theme_at_max_variability",
+        ),
+        (
+            {"MATCH_MIN_DIMENSION": "0.3", "MATCH_MIN_THEME_AT_MAX_VARIABILITY": "0.4"},
+            "MATCH_MIN_THEME_AT_MAX_VARIABILITY must not be greater than "
+            "MATCH_MIN_DIMENSION",
+        ),
         (
             {"RANKING_WEIGHT_THEME_AT_MIN_VARIABILITY": "0"},
             "ranking_weight_theme_at_min_variability",
