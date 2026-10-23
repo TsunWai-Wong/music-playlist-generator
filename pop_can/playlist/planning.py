@@ -11,11 +11,12 @@ the request's own words (``build_base_plan``).
 
 A language model may add associative queries after them (``QueryRewriter``):
 searches that keep the mood and change the story, so that a playlist can hold
-songs near the request and not only exact matches. Code checks what it returned
-(``validate_query_plan``). How many to ask for depends on the request's
-variability (``associative_query_count``): none at the lowest variability, more
-as it rises. When the rewriter fails or its answer is invalid, the plan holds
-the base queries alone.
+songs near the request and not only exact matches. The model writes only a theme
+and a scenario for each (``AssociativeQuery``); code adds the request's own mood.
+Code checks the text (``validate_query_plan``). How many to ask for depends on
+the request's variability (``associative_query_count``): none at the lowest
+variability, more as it rises. When the rewriter fails or its answer is invalid,
+the plan holds the base queries alone.
 
 The rewriter sees the request as data under fixed instructions
 (``prompts/query_rewriter.toml``), has no tools and no database, and answers in a
@@ -106,17 +107,47 @@ def drop_additional_properties(schema: dict[str, Any]) -> None:
     schema.pop("additionalProperties", None)
 
 
-class RewrittenQueries(StrictModel):
-    """What the rewriter must answer with.
+class AssociativeQuery(StrictModel):
+    """One associative query, as the model wrote it.
+
+    The model writes only the theme and the scenario. The mood is the request's
+    own, added by ``text``, so that a query always keeps the mood.
 
     Attributes:
-        queries: The associative search queries, as the model wrote them. The
-            plan validator checks them.
+        theme: A related theme, in a short phrase.
+        scenario: A related scenario, in a short phrase; ``None`` when the
+            request has no scenario.
     """
 
     model_config = ConfigDict(json_schema_extra=drop_additional_properties)
 
-    queries: list[str]
+    theme: str
+    scenario: str | None = None
+
+    def text(self, mood: Sequence[str]) -> str:
+        """Write the query as search text.
+
+        Args:
+            mood: The request's moods.
+
+        Returns:
+            The theme, the moods and the scenario, with single spaces between
+            words.
+        """
+        return join_words(self.theme, *mood, self.scenario or "")
+
+
+class RewrittenQueries(StrictModel):
+    """What the rewriter must answer with.
+
+    Attributes:
+        queries: The associative queries, as the model wrote them. The plan
+            validator checks their text.
+    """
+
+    model_config = ConfigDict(json_schema_extra=drop_additional_properties)
+
+    queries: list[AssociativeQuery]
 
 
 class RewriterPrompt(StrictModel):
@@ -710,11 +741,9 @@ class PlanningService:
             return []
         try:
             response = self.rewriter.rewrite(request, count)
+            texts = [query.text(request.mood) for query in response.output.queries]
             return validate_query_plan(
-                response.output.queries,
-                request,
-                count,
-                self.settings.query_plan_text_max_length,
+                texts, request, count, self.settings.query_plan_text_max_length
             ).queries
         except Exception as error:
             log_event(

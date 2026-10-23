@@ -5,8 +5,10 @@ call and answers from a list. The prompt file is loaded as it is committed, so a
 broken placeholder fails here and not in the middle of a long evaluation.
 """
 
+import json
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -20,6 +22,7 @@ from pop_can.config import Settings
 from pop_can.playlist import PlaylistRequest
 from pop_can.playlist.models import PlanningAction, PlanningResult, QueryPlan
 from pop_can.playlist.planning import (
+    AssociativeQuery,
     GuardrailError,
     GuardrailFailure,
     GuardVerdict,
@@ -322,7 +325,7 @@ class FakeGateway:
     """Stand-in for a model gateway that answers from a list.
 
     Attributes:
-        queries: The queries every call answers with.
+        queries: The themes every call answers with, one query each.
         calls: The arguments of every call, in order.
     """
 
@@ -360,7 +363,9 @@ class FakeGateway:
             }
         )
         return StructuredResponse(
-            output=response_model.model_validate({"queries": self.queries}),
+            output=response_model.model_validate(
+                {"queries": [{"theme": theme} for theme in self.queries]}
+            ),
             model="fake-model",
             usage=Usage(input_tokens=10, output_tokens=5, total_tokens=15),
         )
@@ -393,7 +398,10 @@ def test_a_rewrite_makes_one_call_and_returns_the_answer(settings: Settings) -> 
     assert call["response_model"] is RewrittenQueries
     assert call["model"] == "rewriter-1"
     assert call["timeout"] == settings.query_rewriter_timeout_seconds
-    assert response.output.queries == ["a new start", "sunrise"]
+    assert [query.theme for query in response.output.queries] == [
+        "a new start",
+        "sunrise",
+    ]
     assert response.usage == Usage(input_tokens=10, output_tokens=5, total_tokens=15)
 
 
@@ -476,15 +484,45 @@ def test_chinese_text_is_sent_as_written(settings: Settings) -> None:
 
 def test_the_response_model_forbids_extra_fields_but_not_in_its_schema() -> None:
     with pytest.raises(ValidationError) as caught:
-        RewrittenQueries.model_validate({"queries": ["a"], "category": "theme"})
+        RewrittenQueries.model_validate({"queries": [], "category": "theme"})
+    with pytest.raises(ValidationError) as nested:
+        RewrittenQueries.model_validate({"queries": [{"theme": "a", "mood": ["sad"]}]})
 
     assert caught.value.errors()[0]["type"] == "extra_forbidden"
-    assert "additionalProperties" not in RewrittenQueries.model_json_schema()
+    assert nested.value.errors()[0]["type"] == "extra_forbidden"
+    assert "additionalProperties" not in json.dumps(
+        RewrittenQueries.model_json_schema()
+    )
 
 
 def test_the_response_model_needs_the_queries() -> None:
     with pytest.raises(ValidationError):
         RewrittenQueries.model_validate({})
+
+
+def test_a_query_needs_a_theme_and_may_leave_the_scenario_out() -> None:
+    assert AssociativeQuery.model_validate({"theme": "a"}).scenario is None
+    with pytest.raises(ValidationError):
+        AssociativeQuery.model_validate({"scenario": "b"})
+
+
+@pytest.mark.parametrize(
+    ("query", "mood", "expected"),
+    [
+        (AssociativeQuery(theme="empty road"), [], "empty road"),
+        (AssociativeQuery(theme="empty road"), ["calm"], "empty road calm"),
+        (
+            AssociativeQuery(theme=" empty  road ", scenario="rainy bus ride"),
+            ["calm", "hopeful"],
+            "empty road calm hopeful rainy bus ride",
+        ),
+    ],
+    ids=["theme_only", "with_mood", "all_three"],
+)
+def test_a_query_is_written_as_theme_then_mood_then_scenario(
+    query: AssociativeQuery, mood: list[str], expected: str
+) -> None:
+    assert query.text(mood) == expected
 
 
 def test_the_rewriter_needs_an_api_key_and_a_model(settings: Settings) -> None:
@@ -539,11 +577,12 @@ class FakeRewriter:
     """Stand-in for a rewriter that answers with queries or raises an error.
 
     Attributes:
-        outcome: The queries to return, or the exception to raise.
+        outcome: The queries to return, or the exception to raise. A string is
+            a query with that theme and no scenario.
         calls: The request and count of every call.
     """
 
-    outcome: list[str] | Exception
+    outcome: Sequence[str | AssociativeQuery] | Exception
     calls: list[tuple[PlaylistRequest, int]] = field(default_factory=list)
 
     def rewrite(
@@ -561,8 +600,12 @@ class FakeRewriter:
         self.calls.append((request, count))
         if isinstance(self.outcome, Exception):
             raise self.outcome
+        queries = [
+            AssociativeQuery(theme=query) if isinstance(query, str) else query
+            for query in self.outcome
+        ]
         return StructuredResponse(
-            output=RewrittenQueries(queries=self.outcome),
+            output=RewrittenQueries(queries=queries),
             model="fake-model",
             usage=None,
         )
@@ -574,7 +617,7 @@ REJECT = GuardVerdict(action=PlanningAction.REJECT, allow_probability=0.1)
 
 def make_service(
     settings: Settings,
-    outcome: list[str] | Exception,
+    outcome: Sequence[str | AssociativeQuery] | Exception,
     verdict: GuardVerdict | GuardrailError = ALLOW,
 ) -> tuple[PlanningService, FakeGuard, FakeRewriter]:
     """Build a planning service on fakes.
@@ -619,6 +662,27 @@ def test_no_associative_queries_are_asked_for_at_the_lowest_variability(
     assert rewriter.calls == []
 
 
+def test_the_mood_is_the_requests_own_and_the_model_writes_the_rest(
+    settings: Settings,
+) -> None:
+    request = request_with(
+        settings, variability=0.5, mood=["calm", "hopeful"], scenario="studying"
+    )
+    answer = [
+        AssociativeQuery(theme="empty road", scenario="rainy bus ride"),
+        AssociativeQuery(theme="old photographs"),
+    ]
+    service, _, _ = make_service(settings, answer)
+
+    result = service.plan(request)
+
+    assert result.query_plan is not None
+    assert result.query_plan.queries[-2:] == [
+        "empty road calm hopeful rainy bus ride",
+        "old photographs calm hopeful",
+    ]
+
+
 def test_the_associative_queries_are_cut_to_the_largest_plan() -> None:
     settings = Settings(_env_file=None, query_plan_max_count=5)
     request = request_with(
@@ -629,7 +693,7 @@ def test_the_associative_queries_are_cut_to_the_largest_plan() -> None:
     result = service.plan(request)
 
     assert result.query_plan is not None
-    assert result.query_plan.queries[-1] == "one"
+    assert result.query_plan.queries[-1] == "one calm"
     assert len(result.query_plan.queries) == 5
     assert rewriter.calls == [(request, 1)]
 

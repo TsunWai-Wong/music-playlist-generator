@@ -7,6 +7,7 @@ requires-python = ">=3.14"
 dependencies = [
     "arize-phoenix-otel>=0.17.1",
     "elasticsearch>=9.5.0",
+    "fastapi>=0.143.0",
     "google-genai>=2.17.0",
     "matplotlib>=3.11.2",
     "numpy>=2.5.2",
@@ -19,10 +20,12 @@ dependencies = [
     "strands-decider[mlx]",
     "tokenizers>=0.23.1",
     "tqdm>=4.70.0",
+    "uvicorn>=0.54.0",
 ]
 
 [dependency-groups]
 dev = [
+    "httpx>=0.28.1",
     "mypy>=2.4.0",
     "pytest>=9.1.1",
     "pytest-cov>=7.1.0",

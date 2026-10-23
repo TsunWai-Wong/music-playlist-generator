@@ -726,7 +726,7 @@ def test_a_revision_attempt_asks_neither_the_guardrail_nor_the_rewriter_again() 
     assert len(rewriter.calls) == 1
     plans = world.retriever.plans
     assert len(plans) == 2 and plans[0] is plans[1]
-    assert plans[0].queries[-2:] == ["one", "two"]
+    assert plans[0].queries[-2:] == ["one calm", "two calm"]
 
 
 def test_a_rejected_request_stops_before_every_other_stage() -> None:

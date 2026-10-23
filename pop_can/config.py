@@ -185,21 +185,23 @@ class Settings(BaseSettings):
             more (a per-day quota) stops the run instead, to be run again later.
         embedding_timeout_seconds: Longest to wait for one request to the OpenAI
             embeddings API, in seconds.
-        query_plan_max_count: Most search queries in one plan, whoever writes
-            them. When the deterministic builder would give more, the later
-            ones are dropped and the theme query is always kept.
+        query_plan_max_count: Most search queries in one plan, base and
+            associative together. When the base builder would give more, the
+            later ones are dropped and the theme query is always kept; the
+            associative queries are cut to what is left.
         query_rewriting_enabled: Whether the planner asks a language model to
-            rewrite a request into search queries. Off, the queries are made by
-            code from the request's own words, with no model call, and the
-            rewriter settings are unused.
-        query_plan_count_at_min_variability: How many queries the rewriter must
-            return for a request with the lowest variability. At least 1 and at
-            most ``query_plan_count_at_max_variability``.
-        query_plan_count_at_max_variability: The same for a request with the
-            highest variability. A request between the two extremes gets a
+            add associative queries to the base queries. Off, the plan holds
+            only the base queries, made by code from the request's own words,
+            with no model call, and the rewriter settings are unused.
+        associative_query_count_at_min_variability: How many associative
+            queries the rewriter must return for a request with the lowest
+            variability. 0 asks for none. At most
+            ``associative_query_count_at_max_variability``.
+        associative_query_count_at_max_variability: The same for a request with
+            the highest variability. A request between the two extremes gets a
             count in proportion to where its variability lies in the request
             variability range. At most ``query_plan_max_count``.
-        query_plan_text_max_length: Longest rewritten query, in characters.
+        query_plan_text_max_length: Longest associative query, in characters.
         query_rewriter_model: Gemini model that rewrites a request into search
             queries. ``None`` until one is chosen; needed only while
             ``query_rewriting_enabled`` is true, and production then requires
@@ -323,8 +325,8 @@ class Settings(BaseSettings):
 
     query_plan_max_count: int = Field(ge=1)
     query_rewriting_enabled: bool
-    query_plan_count_at_min_variability: int = Field(ge=1)
-    query_plan_count_at_max_variability: int = Field(ge=1)
+    associative_query_count_at_min_variability: int = Field(ge=0)
+    associative_query_count_at_max_variability: int = Field(ge=0)
     query_plan_text_max_length: int = Field(ge=1)
     query_rewriter_timeout_seconds: float = Field(gt=0, allow_inf_nan=False)
     query_guard_allow_threshold: float = Field(ge=0, le=1, allow_inf_nan=False)
@@ -471,10 +473,10 @@ class Settings(BaseSettings):
         """Reject query counts that contradict each other.
 
         Every problem is collected into a single error that names the
-        environment variables involved. The rules are: the count at the lowest
-        variability is at most the count at the highest, so the count never
-        falls as variability rises, and the count at the highest variability is
-        at most the largest plan.
+        environment variables involved. The rules are: the associative query
+        count at the lowest variability is at most the count at the highest, so
+        the count never falls as variability rises, and the count at the highest
+        variability is at most the largest plan.
 
         Returns:
             The validated settings.
@@ -484,17 +486,17 @@ class Settings(BaseSettings):
         """
         problems: list[str] = []
         if (
-            self.query_plan_count_at_min_variability
-            > self.query_plan_count_at_max_variability
+            self.associative_query_count_at_min_variability
+            > self.associative_query_count_at_max_variability
         ):
             problems.append(
-                "QUERY_PLAN_COUNT_AT_MIN_VARIABILITY must not be greater than "
-                "QUERY_PLAN_COUNT_AT_MAX_VARIABILITY"
+                "ASSOCIATIVE_QUERY_COUNT_AT_MIN_VARIABILITY must not be greater "
+                "than ASSOCIATIVE_QUERY_COUNT_AT_MAX_VARIABILITY"
             )
-        if self.query_plan_count_at_max_variability > self.query_plan_max_count:
+        if self.associative_query_count_at_max_variability > self.query_plan_max_count:
             problems.append(
-                "QUERY_PLAN_COUNT_AT_MAX_VARIABILITY must not be greater than "
-                "QUERY_PLAN_MAX_COUNT"
+                "ASSOCIATIVE_QUERY_COUNT_AT_MAX_VARIABILITY must not be greater "
+                "than QUERY_PLAN_MAX_COUNT"
             )
         if problems:
             raise ValueError("Invalid query plan counts: " + "; ".join(problems))
