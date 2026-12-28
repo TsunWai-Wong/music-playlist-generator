@@ -29,6 +29,7 @@ from pop_can.agent.decider import (
     ScoreAnswer,
     ScoreQuestion,
 )
+from pop_can.config import DeciderApi
 
 LEVELS = ["Not at all", "Partly", "Mostly", "Fully"]
 LEGEND = {"0": "Not at all", "1": "Partly", "2": "Mostly", "3": "Fully"}
@@ -349,6 +350,53 @@ def test_a_call_posts_the_request_and_returns_the_response() -> None:
     assert call["headers"] == {}
 
 
+CLOUDFLARE_URL = BASE_URL + "/client/v4/accounts/abc/ai/run/@cf/cloudflare/clef"
+
+
+def make_cloudflare_decider(post: StubPost) -> HttpDecider:
+    """Build an ``HttpDecider`` for a model on Cloudflare Workers AI.
+
+    Args:
+        post: The stub that stands in for ``requests.post``.
+
+    Returns:
+        The decider.
+    """
+    return HttpDecider(
+        base_url=CLOUDFLARE_URL + "/",
+        timeout=7.5,
+        model="clef",
+        api_key=SecretStr(API_KEY),
+        api=DeciderApi.CLOUDFLARE,
+        post=post,
+    )
+
+
+def test_the_cloudflare_api_posts_to_the_whole_url_and_unwraps_the_result() -> None:
+    """The URL is used as given and the answer is read from ``result``."""
+    envelope = {"result": SCORE_RESPONSE, "success": True, "errors": [], "messages": []}
+    post = StubPost(http_response(200, envelope))
+    request = make_request()
+
+    response = make_cloudflare_decider(post).ask(request)
+
+    assert response == DeciderResponse.model_validate(SCORE_RESPONSE)
+    [call] = post.calls
+    assert call["url"] == CLOUDFLARE_URL
+    assert call["json"] == request.model_dump(mode="json") | {"model": "clef"}
+    assert call["headers"] == {"Authorization": f"Bearer {API_KEY}"}
+
+
+def test_the_cloudflare_api_rejects_a_response_without_the_envelope() -> None:
+    """A bare response is not what Cloudflare sends, so it is not accepted."""
+    post = StubPost(http_response(200, SCORE_RESPONSE))
+
+    with pytest.raises(DeciderError) as caught:
+        make_cloudflare_decider(post).ask(make_request())
+
+    assert caught.value.kind is DeciderErrorKind.INVALID_RESPONSE
+
+
 def test_the_model_name_is_sent_only_when_one_is_set() -> None:
     """Without a model the decider chooses its own."""
     without = StubPost(http_response(200, SCORE_RESPONSE))
@@ -371,6 +419,25 @@ def test_the_api_key_is_sent_as_a_bearer_token_only_when_set() -> None:
 
     assert local.calls[0]["headers"] == {}
     assert hosted.calls[0]["headers"] == {"Authorization": f"Bearer {API_KEY}"}
+
+
+def test_the_gateway_is_named_only_when_one_is_set() -> None:
+    """Without a gateway no gateway header is sent; with one it is."""
+    without = StubPost(http_response(200, SCORE_RESPONSE))
+    with_gateway = StubPost(http_response(200, SCORE_RESPONSE))
+
+    make_decider(without).ask(make_request())
+    HttpDecider(
+        base_url=BASE_URL,
+        timeout=7.5,
+        model=None,
+        api_key=None,
+        gateway_id="default",
+        post=with_gateway,
+    ).ask(make_request())
+
+    assert "cf-aig-gateway-id" not in without.calls[0]["headers"]
+    assert with_gateway.calls[0]["headers"] == {"cf-aig-gateway-id": "default"}
 
 
 FAILURES = [

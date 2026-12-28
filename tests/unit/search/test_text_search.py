@@ -66,7 +66,12 @@ def make_hit(
             "youtube_id": "abc123XYZ_-",
             "image_url": "https://example.com/night-bus-home.jpg",
         }
-    return {"_index": INDEX_NAME, "_id": str(song_id), "_score": score, "_source": source}
+    return {
+        "_index": INDEX_NAME,
+        "_id": str(song_id),
+        "_score": score,
+        "_source": source,
+    }
 
 
 def make_search(hits: list[dict[str, Any]]) -> tuple[TextSearch, FakeElasticsearch]:

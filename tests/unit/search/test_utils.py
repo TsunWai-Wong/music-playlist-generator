@@ -2,7 +2,7 @@
 
 import pytest
 
-from pop_can.search.utils import clean_names
+from pop_can.search.utils import check_table_name, clean_names
 
 
 @pytest.mark.parametrize("names", [None, []], ids=["none", "empty"])
@@ -38,3 +38,19 @@ def test_order_is_kept_and_the_input_is_not_changed() -> None:
 
     assert clean_names(names) == ["b", "a"]
     assert names == [" b ", "", " a "]
+
+
+@pytest.mark.parametrize(
+    "table", ["curated.song_embeddings", "curated.song_embeddings_3072", "a_b.c1"]
+)
+def test_a_plain_schema_and_table_name_is_accepted(table: str) -> None:
+    assert check_table_name(table) == table
+
+
+@pytest.mark.parametrize(
+    "table",
+    ["songs", "curated.songs; DROP TABLE x", "Curated.Songs", "curated.", "a.b.c", ""],
+)
+def test_anything_else_is_refused_before_it_reaches_sql(table: str) -> None:
+    with pytest.raises(ValueError, match="not a plain schema.table name"):
+        check_table_name(table)

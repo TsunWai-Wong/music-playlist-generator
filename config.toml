@@ -7,12 +7,29 @@
 
 elasticsearch_index = "lyrics"
 
+# Where each run of an evaluation in pop_can/evals writes its results, one file
+# per run, named after the evaluation and the time the run started. Relative to
+# the folder the command is run from.
+evaluation_results_dir = "pop_can/evals/results"
+
 # Size of the candidate pool handed to evaluation. Retrieval keeps at most
 # candidate_pool_max songs, and each search fetches that many; a pool smaller
 # than candidate_pool_min counts as thin. The minimum may not exceed the maximum,
 # so lower both to try a small pool.
 candidate_pool_min = 30
 candidate_pool_max = 100
+
+# How a request's variability widens the pool with songs that are close to the
+# best results. After the queries are merged, the first N songs of the pool are
+# seeds, and the songs nearest to each seed (by embedding) join the pool as one
+# more source beside the queries. N is the first count for a request with the
+# lowest variability, the second for the highest, and in proportion in between,
+# so 0 at the lowest means nothing is added. Each seed brings at most
+# similar_songs_per_seed songs. Starting values, not calibrated: check how many of
+# these songs reach a playlist.
+similar_seed_count_at_min_variability = 0
+similar_seed_count_at_max_variability = 3
+similar_songs_per_seed = 5
 
 # When the validator rejects the first playlist (too few songs matched), the
 # workflow tries again at most revision_limit times (0 or 1) with a lower
@@ -39,17 +56,34 @@ evaluator_timeout_seconds = 180
 evaluator_max_attempts = 3
 evaluator_backoff_seconds = 5.0
 
-# How many candidates to evaluate: the number of songs a request asks for times
-# evaluator_candidates_per_song, rounded up, taken from the front of the pool
-# (best first) and never more than the pool holds. It cannot be below 1, because
-# fewer candidates than songs cannot fill the playlist. Starting value, not
-# calibrated: 1.5 assumes about two in three evaluated songs are a match, so
-# change it together with the match limits below.
+# How many candidates to evaluate: the larger of evaluator_candidates_min and the
+# number of songs a request asks for times evaluator_candidates_per_song, rounded
+# up, taken from the front of the pool (best first) and never more than the pool
+# holds. The per-song factor cannot be below 1, because fewer candidates than
+# songs cannot fill the playlist. The minimum keeps a small request from
+# evaluating only a handful of songs (1 song x 1.5 would evaluate 2), and 1
+# leaves the per-song total alone. The extra attempt (revision_candidates_per_song)
+# uses the same minimum, so it looks no wider than the first attempt for a request
+# whose per-song totals are both below it. On 10 test requests the decider matched
+# 81 to 91% of the first 30 songs of the pool, so the per-song factor is more than
+# enough to find the matches; the minimum is there to score songs further back: of
+# 5 requests whose right song sat at pool position 14 to 28, scoring 30 songs put
+# it in the top 10 for all 5, scoring 15 for 1. Each scored song is a decider call
+# (about 1,000 tokens), so 30 doubles the calls of a 10-song request. Starting
+# values, not calibrated: change them together with the match limits below.
 evaluator_candidates_per_song = 1.5
+evaluator_candidates_min = 30
 
 # Evaluation of one request stops after this many failures in a row, so a
 # decider that is down or hung does not hold the request for the whole pool.
 evaluator_max_consecutive_failures = 3
+
+# How many candidates are asked about at once while a request is evaluated. A
+# hosted decider answers in parallel; a local one gained nothing from it, so set
+# EVALUATOR_MAX_WORKERS=1 in .env there. Starting value, not tuned: the hosted
+# decider's rate limits are not documented, so lower it if rate_limited events
+# appear in traces.
+evaluator_max_workers = 4
 
 # What a playlist request may ask for.
 request_song_count_min = 1
@@ -75,13 +109,90 @@ passage_max_length = 200
 preferred_artist_boost = 5.0
 semantic_preferred_artist_boost = 0.05
 
-# How hybrid retrieval merges the full-text and semantic rankings. 60 is the
-# constant from the original Reciprocal Rank Fusion paper.
-rrf_k = 60
+# How hybrid retrieval merges the full-text and semantic rankings. The original
+# Reciprocal Rank Fusion paper used 60. On the 500-request search evaluation 20
+# found the right song in the first 10 results 6.9 points more often and ranked it
+# 1.9 points higher (MRR@10), with no loss at 30: a lower value lets a song that
+# one search ranks first outrank a song that both rank lower.
+rrf_k = 20
 
-# Most search queries built from one playlist request: the theme alone, with the
-# mood, and with the scenario.
-query_plan_max_count = 3
+# How much each ranking counts in that fusion: a song's fused score is the sum,
+# over the rankings that found it, of the ranking's weight divided by (rrf_k +
+# its rank). Only the ratio of the two weights matters. The semantic ranking is
+# the more reliable one, so it counts 1.5 times as much: on the 500-request
+# search evaluation that finds the right song in the first 30 results 2 to 3
+# points more often. Compare levels with the search evaluation
+# (python -m pop_can.evals.evaluator search --rrf-k ... --vector-weight ...).
+hybrid_text_weight = 1.0
+hybrid_vector_weight = 1.5
+
+# How hard the semantic search pushes down "hub" songs: songs so close to many
+# others that they come up for unrelated requests. A song's hubness is its mean
+# cosine similarity to its hubness_neighbours nearest songs; it is stored with
+# the embedding and refreshed by `python etl.py embed`. When the search ranks, it
+# subtracts vector_hubness_penalty times the hubness from the similarity, and
+# still reports the plain similarity. 0 turns the penalty off. On its own it
+# changes little; together with the weights below it adds about 3 points.
+vector_hubness_penalty = 0.25
+hubness_neighbours = 10
+
+# Embedding with the Gemini API (the model is EMBEDDING_MODEL in .env, the key
+# GEMINI_API_KEY). embedding_dimensions is the length of each vector, from 128 to
+# 3072; 3072 is the model's own length and the size of the vector column of
+# curated.song_embeddings_3072, where the vectors are stored. A request embeds
+# embedding_batch_size texts. When the API says the quota is used up, it is asked
+# again after the wait it names, or after embedding_retry_wait_seconds if it
+# names none, up to embedding_max_attempts times in a row. The free tier's limits
+# are not published: the batch size is a starting value, not tuned.
+embedding_dimensions = 3072
+embedding_batch_size = 16
+embedding_max_attempts = 5
+embedding_retry_wait_seconds = 60
+
+# A rate limit that asks for a wait longer than this, in seconds, stops the run
+# (a daily quota would ask for hours) instead of sleeping through it. Rerun the
+# command later, or with another key; songs already stored are kept.
+embedding_max_wait_seconds = 300
+
+# Longest to wait for one request to the OpenAI embeddings API (OPENAI_API_KEY in
+# .env), in seconds. A request holds embedding_batch_size texts. Starting value.
+embedding_timeout_seconds = 60
+
+# Most search queries in one plan, base and associative together. The base
+# queries are made by code from the request's own words. There are at most four
+# (the theme alone, with the moods, with the scenario, and with both; a request
+# without a mood or a scenario has fewer), and the later ones above this number
+# are dropped. The associative queries are cut to the places that are left.
+query_plan_max_count = 8
+
+# Whether the planner asks a language model (QUERY_REWRITER_MODEL in .env) to add
+# associative queries after the base queries: searches that keep the mood and
+# change the story, so that a playlist can hold songs near the request and not
+# only exact matches. Off, the plan holds only the base queries, no model is
+# called, and the rewriter settings below are unused. Off until the associative
+# queries are measured (docs/VARIABILITY_EXPANSION_PLAN.md). Set it to true, or
+# set QUERY_REWRITING_ENABLED=true in the environment, to use the rewriter.
+query_rewriting_enabled = false
+
+# How many associative queries the rewriter must return: the first for a request
+# with the lowest variability, the second for the highest, and in proportion in
+# between. 0 at the lowest means none are asked for. The count never falls as
+# variability rises, and the plan never exceeds query_plan_max_count. An
+# associative query is at most query_plan_text_max_length characters. Starting
+# values, not calibrated: check which of these songs reach a playlist.
+associative_query_count_at_min_variability = 0
+associative_query_count_at_max_variability = 4
+query_plan_text_max_length = 100
+
+# Longest to wait for the rewriter to answer. There is no retry: a failed or
+# invalid rewrite leaves the associative queries out. Starting value, not
+# measured.
+query_rewriter_timeout_seconds = 30
+
+# The request guardrail asks the decider how likely it is that a request may
+# proceed. A request is allowed when that probability is at least this value.
+# Starting value, not calibrated: choose it with the guardrail evaluation.
+query_guard_allow_threshold = 0.5
 
 # When an evaluated song counts as a match. The decider rates a song's theme,
 # mood and scenario against levels of agreement; a score is how far up those
@@ -94,8 +205,17 @@ query_plan_max_count = 3
 # mood, scenario) scores at least match_min_dimension. The artist preference is
 # not checked. Starting values: calibrate them against the labeled set, and again
 # if the model or the levels change.
+#
+# The theme has a looser limit as variability rises, so that a song with the right
+# mood but a weaker theme can count when the request wants variety. The theme
+# limit is match_min_dimension for a request with the lowest variability,
+# match_min_theme_at_max_variability for the highest, and in proportion in
+# between. It may not exceed match_min_dimension. Mood and scenario keep
+# match_min_dimension. Starting value, not calibrated: read the songs that pass
+# only because of it.
 match_min_qualification = 0.5
 match_min_dimension = 0.4
+match_min_theme_at_max_variability = 0.2
 
 # How the theme, mood and scenario scores of a matched song are combined into the
 # score that ranks it: a weighted average, so only the ratio between the weights

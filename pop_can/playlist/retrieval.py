@@ -1,20 +1,26 @@
 """Turn a playlist request into a bounded pool of candidate songs.
 
-One query holding every requirement is a weak search, so the request is
-searched from a few angles instead: its theme alone, the theme with its moods,
-and the theme with its scenario. ``build_query_plan`` creates those queries
-deterministically, without a model. An angle the request has no words for is
-left out rather than invented.
+A request is searched from several angles at once, so a query plan holds a few
+search texts (a ``QueryPlan``, made by ``pop_can.playlist.planning``). Retrieval
+runs the plan it is given and never makes one.
 
-Preferred artists do not change what is searched for. Each query carries them
-so that the search can lift their songs (a boost, never a filter).
+Preferred artists do not change what is searched for. ``retrieval_queries``
+gives every query the request's preferred artists so that the search can lift
+their songs (a boost, never a filter).
 
 ``build_candidate_pool`` runs the queries and ``merge_query_results`` merges
 what they find by song id into the pool that evaluation works from. A song that
-several queries found is one candidate that keeps what each query reported, and
-the pool is cut to a configured size by a rule that does not depend on the
-order in which results arrive. ``docs/CANDIDATE_POOL_EXAMPLE.md`` walks through
-an example.
+several queries found is one candidate that keeps what each query reported. Every
+query gets its share of the front of the pool: the results of the queries are
+taken in turn, best first, and the places left are filled by combined score. All
+queries count the same. ``docs/CANDIDATE_POOL_EXAMPLE.md`` walks through an
+example.
+
+The higher a request's variability, the more of the best songs in the pool become
+seeds (``similar_results``). The songs nearest to each seed join the merge as one
+more source, named ``s1``, ``s2``, ... after the seed's place in the pool. Their
+signals say how close they are to the seed, not how well they fit a query, so
+they add nothing to a song's pool score.
 
 ``CandidateRetriever`` is what the rest of the application uses: it builds the
 searches from ``Settings``, builds the pool, and gives a song that only the
@@ -34,74 +40,44 @@ from pop_can.playlist.models import (
     PassageSource,
     PlaylistRequest,
     QueryHit,
-    QueryKind,
+    QueryPlan,
     RetrievalQuery,
     SongCandidate,
 )
-from pop_can.search.embedder import Embedder
+from pop_can.playlist.ranking import interpolated_count
+from pop_can.search.gemini_embedder import GeminiEmbedder
 from pop_can.search.hybrid_search import HybridSearch
 from pop_can.search.text_search import TextSearch
-from pop_can.search.vector_search import VectorSearch
+from pop_can.search.vector_search import GEMINI_TABLE, VectorSearch
 
 QueryResult = tuple[RetrievalQuery, Sequence[SongCandidate]]
 
 
-def join_words(*parts: str) -> str:
-    """Join pieces of text into one string with single spaces between words.
-
-    Args:
-        parts: Pieces of text; any whitespace inside them is collapsed.
-
-    Returns:
-        The words of every piece, in order, separated by one space.
-    """
-    return " ".join(" ".join(parts).split())
-
-
-def build_query_plan(
-    request: PlaylistRequest, max_queries: int
+def retrieval_queries(
+    request: PlaylistRequest, plan: QueryPlan
 ) -> list[RetrievalQuery]:
-    """Plan the searches that retrieve candidates for a request.
+    """Turn a plan into the searches to run for a request.
 
-    The queries come in this order: the theme; the theme with the moods, if the
-    request has any; the theme with the scenario, if it has one. Two queries
-    with the same words, ignoring case, are one query, and the first is kept.
-    The plan is then cut to ``max_queries`` from the end, so the theme query is
-    always kept, and a repeated query never uses up one of the places.
+    The plan holds only text. The preferred artists come from the request, so a
+    rewriter can never add or drop one.
 
     Args:
         request: The validated playlist request.
-        max_queries: Most queries to return; at least 1.
+        plan: The search texts.
 
     Returns:
-        The distinct queries, theme first. Each carries its own copy of the
-        request's preferred artists. The request is not changed.
-
-    Raises:
-        ValueError: If ``max_queries`` is less than 1.
+        One query per text, identified by its position in the plan. Each carries
+        its own copy of the request's preferred artists. Neither argument is
+        changed.
     """
-    if max_queries < 1:
-        raise ValueError(f"max_queries must be at least 1, got {max_queries}")
-
-    angles = [(QueryKind.THEME, join_words(request.theme))]
-    if request.mood:
-        angles.append((QueryKind.THEME_MOOD, join_words(request.theme, *request.mood)))
-    if request.scenario:
-        angles.append(
-            (QueryKind.THEME_SCENARIO, join_words(request.theme, request.scenario))
+    return [
+        RetrievalQuery(
+            query_id=query_id,
+            text=text,
+            preferred_artists=list(request.preferred_artists),
         )
-
-    plan: dict[str, RetrievalQuery] = {}
-    for kind, text in angles:
-        plan.setdefault(
-            text.casefold(),
-            RetrievalQuery(
-                kind=kind,
-                text=text,
-                preferred_artists=list(request.preferred_artists),
-            ),
-        )
-    return list(plan.values())[:max_queries]
+        for query_id, text in zip(plan.query_ids, plan.queries, strict=True)
+    ]
 
 
 def hit_score(hit: QueryHit) -> float:
@@ -146,13 +122,13 @@ def merge_passages(
 
 
 def pool_song(
-    found: Sequence[tuple[QueryKind, SongCandidate]], max_passages: int
+    found: Sequence[tuple[str, SongCandidate]], max_passages: int
 ) -> SongCandidate:
     """Combine what the queries that found one song reported about it.
 
     Args:
         found: The song's candidate from each query that found it, in query
-            order and with the kind of that query.
+            order and with the id of that query.
         max_passages: Most passages to keep.
 
     Returns:
@@ -162,8 +138,8 @@ def pool_song(
         found it. Nothing is shared with ``found``.
     """
     hits = [
-        QueryHit(kind=kind, signals=candidate.signals.model_copy())
-        for kind, candidate in found
+        QueryHit(query_id=query_id, signals=candidate.signals.model_copy())
+        for query_id, candidate in found
     ]
     best = max(hits, key=hit_score)
     return SongCandidate(
@@ -184,13 +160,18 @@ def merge_query_results(
 
     A song is one candidate however many queries found it (see ``pool_song``);
     a song repeated within one query's results counts once, at its first
-    place. The pool is ordered by pool score, best first, with equal scores
-    ordered by song id, and cut to ``pool_max``. It is never padded: if fewer
-    songs were found, fewer are returned.
+    place. The front of the pool gives every query its share: each query may
+    claim its best ``pool_max // len(results)`` results (at least 1), and the
+    claims are taken in turns, the best result of each query, then the second
+    best of each, and so on, in query order. A song an earlier query claimed is
+    not claimed again, and keeps the hits of every query that found it. The
+    places left are filled with the other songs by pool score, best first, with
+    equal scores ordered by song id. The pool is cut to ``pool_max`` and never
+    padded: if fewer songs were found, fewer are returned.
 
     Args:
-        results: Each query with the candidates its search returned, in plan
-            order.
+        results: Each query with the candidates its search returned, best
+            first, in plan order.
         pool_max: Most candidates to return; at least 1.
         max_passages: Most passages to keep for each song.
 
@@ -203,44 +184,109 @@ def merge_query_results(
     if pool_max < 1:
         raise ValueError(f"pool_max must be at least 1, got {pool_max}")
 
-    found_by_song: dict[int, list[tuple[QueryKind, SongCandidate]]] = {}
+    found_by_song: dict[int, list[tuple[str, SongCandidate]]] = {}
+    ranked: list[list[int]] = []
     for query, candidates in results:
-        seen: set[int] = set()
+        seen: dict[int, None] = {}
         for candidate in candidates:
             song_id = candidate.song.song_id
             if song_id not in seen:
-                seen.add(song_id)
-                found_by_song.setdefault(song_id, []).append((query.kind, candidate))
+                seen[song_id] = None
+                found_by_song.setdefault(song_id, []).append(
+                    (query.query_id, candidate)
+                )
+        ranked.append(list(seen))
 
-    pool = [pool_song(found, max_passages) for found in found_by_song.values()]
-    pool.sort(
-        key=lambda candidate: (-(candidate.pool_score or 0.0), candidate.song.song_id)
+    pooled = {
+        song_id: pool_song(found, max_passages)
+        for song_id, found in found_by_song.items()
+    }
+    share = max(1, pool_max // max(len(results), 1))
+    claimed: dict[int, None] = {}
+    for turn in zip_longest(*(song_ids[:share] for song_ids in ranked)):
+        for song_id in turn:
+            if song_id is not None:
+                claimed.setdefault(song_id)
+    others = sorted(
+        (song_id for song_id in pooled if song_id not in claimed),
+        key=lambda song_id: (-(pooled[song_id].pool_score or 0.0), song_id),
     )
-    return pool[:pool_max]
+    return [pooled[song_id] for song_id in [*claimed, *others][:pool_max]]
 
 
-def build_candidate_pool(
-    request: PlaylistRequest, searcher: HybridSearch, settings: Settings
-) -> list[SongCandidate]:
-    """Retrieve the candidate songs for a request.
+def similar_results(
+    request: PlaylistRequest,
+    pool: Sequence[SongCandidate],
+    searcher: HybridSearch,
+    settings: Settings,
+) -> list[QueryResult]:
+    """Find the songs nearest to the best songs of a pool.
 
-    Plans the queries (see ``build_query_plan``) and runs them one after the
-    other. Each search fetches up to ``candidate_pool_max`` songs, so one query
-    alone could fill the pool, and the results are merged by
-    ``merge_query_results``. The preferred artists of each query lift their
-    songs, and the artists to avoid are left out of every search. A pool
-    shorter than ``candidate_pool_min`` is returned as it is; judging it thin is
-    left to the caller.
+    The number of seeds depends on the request's variability (see
+    ``interpolated_count``); none is searched at the lowest variability. The
+    seeds are the first songs of the pool. The artists to avoid are left out,
+    and the preferred artists play no part, because the songs are chosen by
+    their closeness to the seed.
 
     Args:
         request: The validated playlist request.
-        searcher: The hybrid search to run each query on.
-        settings: Settings that supply the query, pool, passage and boost limits.
+        pool: The merged pool, best first.
+        searcher: The hybrid search to ask for similar songs.
+        settings: Settings that supply the seed counts and the songs per seed.
 
     Returns:
-        At most ``candidate_pool_max`` candidates, best pool score first.
+        One result per seed that has similar songs, in the seed's order. Its
+        query is named ``s`` and the seed's place in the pool, counted from 1.
     """
-    plan = build_query_plan(request, settings.query_plan_max_count)
+    seed_count = interpolated_count(
+        request,
+        settings,
+        settings.similar_seed_count_at_min_variability,
+        settings.similar_seed_count_at_max_variability,
+    )
+    results: list[QueryResult] = []
+    for place, seed in enumerate(pool[:seed_count], start=1):
+        similar = searcher.get_similar_songs(
+            seed.song.song_id,
+            settings.similar_songs_per_seed,
+            avoided_singers=request.avoid_artists or None,
+        )
+        if similar.candidates:
+            query = RetrievalQuery(
+                query_id=f"s{place}", text=f"similar to {seed.song.title}"
+            )
+            results.append((query, similar.candidates))
+    return results
+
+
+def build_candidate_pool(
+    request: PlaylistRequest,
+    plan: QueryPlan,
+    searcher: HybridSearch,
+    settings: Settings,
+) -> list[SongCandidate]:
+    """Retrieve the candidate songs for a request.
+
+    Runs the plan's queries (see ``retrieval_queries``) one after the other.
+    Each search fetches up to ``candidate_pool_max`` songs, so one query alone
+    could fill the pool, and the results are merged by ``merge_query_results``.
+    The songs nearest to the best of them (see ``similar_results``) are then
+    merged in as more sources, and the pool is cut again. The preferred artists
+    of each query lift their songs, and the artists to avoid are left out of
+    every search. A pool shorter than ``candidate_pool_min`` is returned as it
+    is; judging it thin is left to the caller.
+
+    Args:
+        request: The validated playlist request.
+        plan: The search texts to run.
+        searcher: The hybrid search to run each query on.
+        settings: Settings that supply the pool, passage, boost and
+            similar-song limits.
+
+    Returns:
+        At most ``candidate_pool_max`` candidates, every query's best results
+        first.
+    """
     results = [
         (
             query,
@@ -256,10 +302,15 @@ def build_candidate_pool(
                 avoided_singers=request.avoid_artists or None,
             ),
         )
-        for query in plan
+        for query in retrieval_queries(request, plan)
     ]
-    return merge_query_results(
+    pool = merge_query_results(
         results, settings.candidate_pool_max, settings.passage_max_count
+    )
+    return merge_query_results(
+        [*results, *similar_results(request, pool, searcher, settings)],
+        settings.candidate_pool_max,
+        settings.passage_max_count,
     )
 
 
@@ -290,27 +341,44 @@ class CandidateRetriever:
     def from_settings(cls, settings: Settings) -> Self:
         """Build a retriever on the services that ``settings`` names.
 
-        Loads the embedding model, so build one retriever and reuse it.
+        The semantic search encodes each query with the Gemini embedding model
+        of ``EMBEDDING_MODEL`` and searches the vectors stored under that name
+        in ``curated.song_embeddings_3072``, so every search makes one call to
+        the Gemini API.
 
         Args:
             settings: The application settings.
 
         Returns:
-            A retriever using Elasticsearch, PostgreSQL and the embedding model.
+            A retriever using Elasticsearch, PostgreSQL and the Gemini API.
+
+        Raises:
+            ValueError: If the Gemini API key or the embedding model is not set.
         """
         database = Database(
             None
             if settings.database_url is None
             else settings.database_url.get_secret_value()
         )
+        embedder = GeminiEmbedder.from_settings(settings)
         searcher = HybridSearch(
             TextSearch(settings.elasticsearch_url, settings.elasticsearch_index),
-            VectorSearch(Embedder(), database),
+            VectorSearch(
+                embedder,
+                settings.vector_hubness_penalty,
+                database,
+                table=GEMINI_TABLE,
+                model_name=embedder.model,
+            ),
             settings.rrf_k,
+            settings.hybrid_text_weight,
+            settings.hybrid_vector_weight,
         )
         return cls(searcher, SongRepository(database), settings)
 
-    def retrieve(self, request: PlaylistRequest) -> list[SongCandidate]:
+    def retrieve(
+        self, request: PlaylistRequest, plan: QueryPlan
+    ) -> list[SongCandidate]:
         """Retrieve the candidate pool for a request.
 
         The pool is built by ``build_candidate_pool``. A song that no query
@@ -319,11 +387,13 @@ class CandidateRetriever:
 
         Args:
             request: The validated playlist request.
+            plan: The search texts to run.
 
         Returns:
-            At most ``candidate_pool_max`` candidates, best pool score first.
+            At most ``candidate_pool_max`` candidates, every query's best
+            results first.
         """
-        pool = build_candidate_pool(request, self.searcher, self.settings)
+        pool = build_candidate_pool(request, plan, self.searcher, self.settings)
         for candidate in pool:
             if all(hit.signals.text_rank is None for hit in candidate.hits):
                 lyric = self.songs.get_song(candidate.song.song_id).lyric

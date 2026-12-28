@@ -15,10 +15,11 @@ wanted and avoided) are reported in plain language. Malformed input, such as
 text where a number belongs, keeps Pydantic's standard message.
 
 The rest of the module holds what the workflow stages pass to each other after
-the request: ``RetrievalQuery`` (query planning), ``SongCandidate``
-(retrieval), ``EvaluatedCandidate`` (evaluation), ``PlaylistTrack``,
-``PlaylistDraft`` and ``FinalPlaylist`` (composition), and ``ValidationResult``
-(checking). They carry
+the request: ``PlanningResult`` and ``QueryPlan`` (the guardrail's decision and
+the rewritten searches), ``RetrievalQuery`` (query planning),
+``SongCandidate`` (retrieval), ``EvaluatedCandidate`` (evaluation),
+``PlaylistTrack``, ``PlaylistDraft`` and ``FinalPlaylist`` (composition), and
+``ValidationResult`` (checking). They carry
 no configurable limits, so they are built and loaded like any Pydantic model.
 They also do not enforce the playlist rules (count, unique songs, avoided
 artists): those are checked later and reported as ``ValidationIssue``s, which
@@ -345,14 +346,6 @@ Score = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 FiniteFloat = Annotated[float, Field(allow_inf_nan=False)]
 
 
-class QueryKind(StrEnum):
-    """Which part of a request a retrieval query is built from."""
-
-    THEME = "theme"
-    THEME_MOOD = "theme_mood"
-    THEME_SCENARIO = "theme_scenario"
-
-
 class PassageSource(StrEnum):
     """Where the text of a ``LyricPassage`` was taken from."""
 
@@ -379,6 +372,13 @@ class SimilarSongsStatus(StrEnum):
     SEED_NOT_EMBEDDED = "seed_not_embedded"
 
 
+class PlanningAction(StrEnum):
+    """Whether a validated request may proceed to query rewriting."""
+
+    ALLOW = "allow"
+    REJECT = "reject"
+
+
 class StrictModel(BaseModel):
     """Base for the workflow's data models.
 
@@ -389,17 +389,64 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
+class QueryPlan(StrictModel):
+    """The searches to run for one allowed playlist request.
+
+    Attributes:
+        queries: The search texts, in the order they are run: the base queries,
+            then any associative ones. At least one.
+    """
+
+    queries: list[NonBlankStr] = Field(min_length=1)
+
+    @property
+    def query_ids(self) -> list[str]:
+        """Identify each query by its position: ``q1``, ``q2``, and so on."""
+        return [f"q{position}" for position in range(1, len(self.queries) + 1)]
+
+
+class PlanningResult(StrictModel):
+    """The guardrail action and an allowed request's query plan.
+
+    Attributes:
+        action: Whether the request may proceed.
+        query_plan: The searches to run. Present exactly when the action is
+            ``allow``.
+    """
+
+    action: PlanningAction
+    query_plan: QueryPlan | None = None
+
+    @model_validator(mode="after")
+    def check_plan_matches_action(self) -> Self:
+        """Require a plan for an allowed request and none for a rejected one.
+
+        Returns:
+            The validated result.
+
+        Raises:
+            ValueError: If an allowed result has no plan, or a rejected result
+                has one.
+        """
+        if self.action is PlanningAction.ALLOW and self.query_plan is None:
+            raise ValueError("An allowed request needs a query plan")
+        if self.action is PlanningAction.REJECT and self.query_plan is not None:
+            raise ValueError("A rejected request has no query plan")
+        return self
+
+
 class RetrievalQuery(StrictModel):
     """One search to run for a playlist request.
 
     Attributes:
-        kind: Which part of the request the text is built from.
+        query_id: Which query this is: ``q1``, ``q2``, and so on by position in
+            the plan (see ``QueryPlan.query_ids``).
         text: What the songs should be about, with single spaces between words.
         preferred_artists: Artists whose songs the search should lift; empty
             when the request names none.
     """
 
-    kind: QueryKind
+    query_id: NonBlankStr
     text: NonBlankStr
     preferred_artists: list[NonBlankStr] = Field(default_factory=list)
 
@@ -450,10 +497,10 @@ class RetrievalSignals(StrictModel):
         semantic_score: Raw cosine similarity from the vector search, without
             any boost.
         semantic_rank: 1-based position in the vector results; 1 is best.
-        semantic_boost: What a preferred singer added to the cosine similarity
-            to rank the song in the vector results; ``None`` if nothing was
-            added. A song can outrank one with a higher ``semantic_score``
-            only by this much.
+        semantic_boost: What was added to the cosine similarity to rank the song
+            in the vector results: a preferred singer's boost, less the
+            hubness penalty; ``None`` if nothing was added. A song can outrank
+            one with a higher ``semantic_score`` only by this much.
         fused_score: Reciprocal Rank Fusion score: the sum of
             ``1 / (rrf_k + rank)`` over the rankings that found the song, with
             ranks counted from 1. It uses ``text_rank`` and ``semantic_rank``,
@@ -472,11 +519,11 @@ class QueryHit(StrictModel):
     """How one retrieval query found a song.
 
     Attributes:
-        kind: Which query found the song.
+        query_id: The query that found the song.
         signals: What that query's searches reported for the song.
     """
 
-    kind: QueryKind
+    query_id: NonBlankStr
     signals: RetrievalSignals
 
 
@@ -496,10 +543,10 @@ class SongCandidate(StrictModel):
             search found carries its full lyrics instead (see
             ``CandidateRetriever``).
         hits: How each query found the song, in query order; at most one per
-            kind. Empty unless the candidate comes from the pool.
+            query. Empty unless the candidate comes from the pool.
         pool_score: The sum of the hits' ``fused_score``, which is Reciprocal
-            Rank Fusion over every ranking that found the song; a hit without
-            a ``fused_score`` adds nothing. ``None`` unless the candidate comes
+            Rank Fusion over every ranking that found the song; a hit without a
+            ``fused_score`` adds nothing. ``None`` unless the candidate comes
             from the pool.
     """
 
@@ -528,19 +575,19 @@ class SongCandidate(StrictModel):
         return self
 
     @model_validator(mode="after")
-    def check_hit_kinds_are_unique(self) -> Self:
-        """Reject two hits from the same kind of query.
+    def check_hit_query_ids_are_unique(self) -> Self:
+        """Reject two hits from the same query.
 
         Returns:
             The validated candidate.
 
         Raises:
-            ValueError: If a kind of query appears in more than one hit.
+            ValueError: If a query appears in more than one hit.
         """
-        kinds = [hit.kind for hit in self.hits]
-        repeated = sorted({kind.value for kind in kinds if kinds.count(kind) > 1})
+        ids = [hit.query_id for hit in self.hits]
+        repeated = sorted({query_id for query_id in ids if ids.count(query_id) > 1})
         if repeated:
-            raise ValueError(f"Hit kinds must be unique, repeated: {repeated}")
+            raise ValueError(f"Hit query ids must be unique, repeated: {repeated}")
         return self
 
 
@@ -590,25 +637,36 @@ class EvaluationScores(StrictModel):
     artist_preference: Score | None = None
     qualification: Score
 
-    def is_match(self, settings: Settings) -> bool:
+    def is_match(self, settings: Settings, variability_position: float) -> bool:
         """Say whether these scores make a song a match for the request.
 
-        The qualification must reach ``match_min_qualification`` and the theme,
-        mood and scenario that were scored must each reach
-        ``match_min_dimension``. A dimension that is ``None`` was not asked
-        about and is not checked. The artist preference is not checked.
+        The qualification must reach ``match_min_qualification`` and the mood
+        and scenario that were scored must each reach ``match_min_dimension``.
+        The theme must reach a limit that falls from ``match_min_dimension`` to
+        ``match_min_theme_at_max_variability`` as the request's variability
+        rises. A dimension that is ``None`` was not asked about and is not
+        checked. The artist preference is not checked.
 
         Args:
-            settings: Settings that hold the two limits.
+            settings: Settings that hold the limits.
+            variability_position: Where the request's variability lies in the
+                range requests may have: 0 for the lowest, 1 for the highest
+                (see ``pop_can.playlist.ranking.variability_position``).
 
         Returns:
             ``True`` if the song counts as a match.
         """
-        dimensions = (self.theme, self.mood, self.scenario)
-        return self.qualification >= settings.match_min_qualification and all(
-            score >= settings.match_min_dimension
-            for score in dimensions
-            if score is not None
+        at_min = settings.match_min_dimension
+        at_max = settings.match_min_theme_at_max_variability
+        theme_min = (1 - variability_position) * at_min + variability_position * at_max
+        return (
+            self.qualification >= settings.match_min_qualification
+            and self.theme >= theme_min
+            and all(
+                score >= at_min
+                for score in (self.mood, self.scenario)
+                if score is not None
+            )
         )
 
 

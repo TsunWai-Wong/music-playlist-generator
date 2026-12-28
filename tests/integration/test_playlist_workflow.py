@@ -20,10 +20,13 @@ from pop_can.playlist import PlaylistRequest
 from pop_can.playlist.composer import PlaylistComposer, artist_cap
 from pop_can.playlist.evaluation import load_questions
 from pop_can.playlist.evaluator import SongEvaluator
+from pop_can.playlist.models import PlanningAction, PlanningResult
+from pop_can.playlist.planning import build_base_plan
 from pop_can.playlist.retrieval import CandidateRetriever
 from pop_can.playlist.stages import (
     ComposeStage,
     EvaluateStage,
+    PlanStage,
     RetrieveStage,
     Stage,
     WorkflowFailed,
@@ -88,6 +91,35 @@ class UniformDecider:
         )
 
 
+class FallbackPlanner:
+    """A planner that allows every request and plans the deterministic queries.
+
+    The guardrail and the rewriter are models, so these tests leave them out.
+    """
+
+    def __init__(self, settings: Settings) -> None:
+        """Keep the settings that cap the plan.
+
+        Args:
+            settings: Settings that hold the largest plan.
+        """
+        self.settings = settings
+
+    def plan(self, request: PlaylistRequest) -> PlanningResult:
+        """Allow the request and plan its fallback queries.
+
+        Args:
+            request: The playlist request.
+
+        Returns:
+            An allowed result with the fallback plan.
+        """
+        return PlanningResult(
+            action=PlanningAction.ALLOW,
+            query_plan=build_base_plan(request, self.settings.query_plan_max_count),
+        )
+
+
 @pytest.fixture(scope="module")
 def retriever() -> Iterator[CandidateRetriever]:
     """Build one retriever for the module, or skip if a service is not ready."""
@@ -101,13 +133,17 @@ def retriever() -> Iterator[CandidateRetriever]:
         ]
         if failed:
             pytest.skip("services not ready: " + "; ".join(failed))
+        if settings.gemini_api_key is None or settings.embedding_model is None:
+            pytest.skip(
+                "GEMINI_API_KEY and EMBEDDING_MODEL must be set (see .env.example)"
+            )
         yield CandidateRetriever.from_settings(settings)
 
 
 def make_workflow(
     retriever: CandidateRetriever, decider: UniformDecider
 ) -> PlaylistWorkflow:
-    """Assemble the standard workflow over the real retriever and a fake decider.
+    """Assemble the workflow over the real retriever, a fake decider and a fake planner.
 
     Args:
         retriever: The real retriever.
@@ -119,15 +155,16 @@ def make_workflow(
     questions = load_questions()
 
     def build_stages(settings: Settings) -> list[Stage]:
-        """Build the three stages for one attempt.
+        """Build the four stages for one attempt.
 
         Args:
             settings: The settings of this attempt.
 
         Returns:
-            The retrieve, evaluate and compose stages.
+            The plan, retrieve, evaluate and compose stages.
         """
         return [
+            PlanStage(FallbackPlanner(settings)),
             RetrieveStage(retriever),
             EvaluateStage(SongEvaluator(decider, questions, settings), settings),
             ComposeStage(PlaylistComposer(settings), settings),
@@ -155,8 +192,9 @@ def test_a_real_pool_gives_a_full_playlist_of_unique_songs_within_the_artist_cap
     singers = [singer for track in playlist.tracks for singer in track.song.singers]
     cap = artist_cap(SONG_COUNT, settings)
     assert max(singers.count(singer) for singer in set(singers)) <= cap
-    assert decider.calls <= math.ceil(
-        SONG_COUNT * settings.evaluator_candidates_per_song
+    assert decider.calls <= max(
+        settings.evaluator_candidates_min,
+        math.ceil(SONG_COUNT * settings.evaluator_candidates_per_song),
     )
 
 
@@ -172,5 +210,8 @@ def test_when_no_song_matches_the_workflow_fails_within_the_evaluation_bound(
         make_workflow(retriever, decider).run(request)
 
     assert caught.value.code is WorkflowFailureCode.NOT_ENOUGH_SONGS
-    wider = math.ceil(SONG_COUNT * settings.revision_candidates_per_song)
+    wider = max(
+        settings.evaluator_candidates_min,
+        math.ceil(SONG_COUNT * settings.revision_candidates_per_song),
+    )
     assert decider.calls <= wider

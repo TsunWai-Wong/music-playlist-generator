@@ -6,6 +6,8 @@ in ``test_evaluation.py``; here the question is how the evaluator joins those
 steps and what it does when one fails.
 """
 
+import threading
+
 import pytest
 from pydantic import SecretStr
 
@@ -20,7 +22,8 @@ from pop_can.agent.decider import (
     RetryingDecider,
     ScoreQuestion,
 )
-from pop_can.config import Settings
+from pop_can.config import DeciderApi, Settings
+from pop_can.monitoring import bind_request_id, get_request_id
 from pop_can.playlist.evaluation import build_decider_request
 from pop_can.playlist.evaluator import (
     BatchEvaluation,
@@ -78,9 +81,15 @@ def make_settings(**overrides: object) -> Settings:
 
     Returns:
         Settings whose match limits are 0.5 for the qualification and 0.4 per
-        dimension.
+        dimension, and whose minimum number of evaluated candidates is 1, so
+        only the per-song factor sets the limit unless a test says otherwise.
     """
-    fields = {"match_min_qualification": 0.5, "match_min_dimension": 0.4} | overrides
+    fields = {
+        "match_min_qualification": 0.5,
+        "match_min_dimension": 0.4,
+        "evaluator_max_workers": 1,
+        "evaluator_candidates_min": 1,
+    } | overrides
     return Settings(_env_file=None, **fields)  # type: ignore[arg-type]
 
 
@@ -266,8 +275,10 @@ def test_a_missing_guiding_question_is_a_setup_mistake_not_an_evaluator_error() 
 def test_from_settings_builds_a_decider_client_from_the_settings() -> None:
     """URL, timeout, model, key and retry limits come from the settings only."""
     settings = make_settings(
+        decider_api=DeciderApi.SYSTEMONE,
         decider_url="http://decider.test:9000",
         decider_api_key=SecretStr("dk-test"),
+        decider_gateway_id="gateway-test",
         evaluator_model="strands-decider-latest",
         evaluator_timeout_seconds=42,
         evaluator_max_attempts=4,
@@ -282,6 +293,7 @@ def test_from_settings_builds_a_decider_client_from_the_settings() -> None:
     http_decider = evaluator.decider.decider
     assert isinstance(http_decider, HttpDecider)
     assert http_decider.url == "http://decider.test:9000/v1/systemone"
+    assert http_decider.gateway_id == "gateway-test"
     assert http_decider.timeout == 42
     assert http_decider.model == "strands-decider-latest"
     assert http_decider.api_key is not None
@@ -337,6 +349,55 @@ def test_the_limit_is_the_song_count_times_the_factor_rounded_up(
     evaluator, _ = make_evaluator(evaluator_candidates_per_song=factor)
 
     assert evaluator.candidate_limit(make_request(song_count)) == expected
+
+
+@pytest.mark.parametrize(
+    ("song_count", "minimum", "expected"),
+    [
+        (1, 20, 20),
+        (10, 20, 20),
+        (13, 20, 20),
+        (14, 20, 21),
+        (20, 20, 30),
+        (10, 15, 15),
+        (10, 10, 15),
+        (50, 20, 75),
+    ],
+)
+def test_the_limit_is_the_larger_of_the_minimum_and_the_per_song_total(
+    song_count: int, minimum: int, expected: int
+) -> None:
+    """A small request still evaluates the minimum; a large one scales."""
+    evaluator, _ = make_evaluator(
+        evaluator_candidates_per_song=1.5, evaluator_candidates_min=minimum
+    )
+
+    assert evaluator.candidate_limit(make_request(song_count)) == expected
+
+
+def test_a_small_request_evaluates_at_least_the_minimum() -> None:
+    """Two songs at 1.5 per song would be 3 candidates; the minimum makes it 8."""
+    evaluator, fake = make_evaluator(
+        *[make_response(**FULL_ANSWERS)] * 8, evaluator_candidates_min=8
+    )
+
+    batch = evaluator.evaluate_many(make_request(song_count=2), pool(40))
+
+    assert len(fake.requests) == 8
+    assert result_ids(batch) == list(range(8))
+    assert batch.skipped == 32
+
+
+def test_a_pool_smaller_than_the_minimum_is_evaluated_whole() -> None:
+    """The minimum never asks about songs the pool does not have."""
+    evaluator, fake = make_evaluator(
+        *[make_response(**FULL_ANSWERS)] * 5, evaluator_candidates_min=20
+    )
+
+    batch = evaluator.evaluate_many(make_request(song_count=2), pool(5))
+
+    assert len(fake.requests) == 5
+    assert batch.skipped == 0
 
 
 def test_only_the_front_of_the_pool_is_evaluated_up_to_the_limit() -> None:
@@ -452,3 +513,132 @@ def test_a_missing_guiding_question_stops_the_batch_with_the_setup_error() -> No
         evaluator.evaluate_many(make_request(), pool(3))
 
     assert fake.requests == []
+
+
+class WaitingDecider:
+    """A decider whose calls all wait until a set number are being asked at once."""
+
+    def __init__(self, parties: int) -> None:
+        """Set how many calls must be in flight together.
+
+        Args:
+            parties: The number of calls that release each other.
+        """
+        self.barrier = threading.Barrier(parties, timeout=5)
+        self.request_ids: list[str | None] = []
+
+    def ask(self, request: DeciderRequest) -> DeciderResponse:
+        """Record the request id in force, wait for the other calls, then answer.
+
+        Args:
+            request: The request that was sent.
+
+        Returns:
+            A full set of answers.
+        """
+        self.request_ids.append(get_request_id())
+        self.barrier.wait()
+        return make_response(**FULL_ANSWERS)
+
+
+class SlowFirstDecider:
+    """A decider that answers song 0 only after the other songs have been answered."""
+
+    def __init__(self, others: int) -> None:
+        """Set how many other songs song 0 waits for.
+
+        Args:
+            others: The number of other songs in the pool.
+        """
+        self.others = others
+        self.answered = threading.Semaphore(0)
+
+    def ask(self, request: DeciderRequest) -> DeciderResponse:
+        """Answer the song named in the state, the first one last.
+
+        Args:
+            request: The request that was sent.
+
+        Returns:
+            A full set of answers.
+        """
+        if "Song: Song 0," in request.state:
+            for _ in range(self.others):
+                assert self.answered.acquire(timeout=5)
+        else:
+            self.answered.release()
+        return make_response(**FULL_ANSWERS)
+
+
+def titled_pool(count: int) -> list[SongCandidate]:
+    """Build a pool whose songs are titled "Song 0", "Song 1" and so on.
+
+    Args:
+        count: How many candidates.
+
+    Returns:
+        The candidates, in id order.
+    """
+    return [
+        candidate.model_copy(
+            update={
+                "song": SongSummary(
+                    song_id=candidate.song.song_id,
+                    title=f"Song {candidate.song.song_id}",
+                    singers=["Lena Harbor"],
+                )
+            }
+        )
+        for candidate in pool(count)
+    ]
+
+
+def test_candidates_are_asked_about_at_the_same_time() -> None:
+    """Three calls release each other, which a one-at-a-time loop never could."""
+    decider = WaitingDecider(parties=3)
+    evaluator = SongEvaluator(
+        decider, QUESTIONS, make_settings(evaluator_max_workers=3)
+    )
+
+    batch = evaluator.evaluate_many(make_request(song_count=2), pool(5))
+
+    assert result_ids(batch) == [0, 1, 2]
+    assert batch.failures == []
+    assert batch.skipped == 2
+
+
+def test_the_calls_keep_the_request_id_of_the_caller() -> None:
+    """Worker threads do not inherit context unless it is copied to them."""
+    decider = WaitingDecider(parties=3)
+    evaluator = SongEvaluator(
+        decider, QUESTIONS, make_settings(evaluator_max_workers=3)
+    )
+
+    with bind_request_id("job-1"):
+        evaluator.evaluate_many(make_request(song_count=2), pool(5))
+
+    assert decider.request_ids == ["job-1"] * 3
+
+
+def test_results_keep_the_order_of_the_pool_whichever_call_ends_first() -> None:
+    """Song 0 is answered last and is still the first result."""
+    evaluator = SongEvaluator(
+        SlowFirstDecider(others=3), QUESTIONS, make_settings(evaluator_max_workers=4)
+    )
+
+    batch = evaluator.evaluate_many(make_request(song_count=3), titled_pool(4))
+
+    assert result_ids(batch) == [0, 1, 2, 3]
+
+
+def test_a_call_already_under_way_is_kept_when_the_batch_stops() -> None:
+    """With two workers, the call started before the limit was hit is listed."""
+    evaluator, fake = make_evaluator(
+        *[make_decider_error()] * 4, evaluator_max_workers=2
+    )
+
+    batch = evaluator.evaluate_many(make_request(song_count=10), pool(15))
+
+    assert len(fake.requests) == 4
+    assert [failure.song_id for failure in batch.failures] == [0, 1, 2, 3]
+    assert batch.skipped == 11

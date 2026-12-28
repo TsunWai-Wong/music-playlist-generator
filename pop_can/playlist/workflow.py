@@ -5,6 +5,9 @@
 decides what happens when it is not: it tries once more with a lower standard,
 then gives up with a clear failure. The validator only answers ok or not ok.
 
+The first stage checks the request and plans its searches. The plan is kept for
+the second attempt, so the guardrail and the rewriter run once per request.
+
 The lower standard is a copy of the settings (``lowered_standards``): a song
 counts as a match when each dimension scores at least
 ``revision_match_min_dimension``, and more of the pool is evaluated
@@ -33,10 +36,17 @@ from pop_can.playlist.models import (
     ValidationIssue,
     ValidationResult,
 )
+from pop_can.playlist.planning import (
+    LlmQueryRewriter,
+    PlanningService,
+    RequestGuard,
+    load_guardrail_prompt,
+)
 from pop_can.playlist.retrieval import CandidateRetriever
 from pop_can.playlist.stages import (
     ComposeStage,
     EvaluateStage,
+    PlanStage,
     RetrieveStage,
     Stage,
     WorkflowFailed,
@@ -166,31 +176,48 @@ class PlaylistWorkflow:
         """Assemble the standard workflow on the services ``settings`` names.
 
         Loads the embedding model, so build one workflow and reuse it. Every
-        attempt shares the retriever and the decider connection.
+        attempt shares the retriever, the planner and the decider connection,
+        which the guardrail and the song evaluator both use. The planner has a
+        query rewriter only while ``settings.query_rewriting_enabled`` is true.
 
         Args:
             settings: The application settings.
 
         Returns:
-            A workflow of retrieve, evaluate and compose stages, with the
+            A workflow of plan, retrieve, evaluate and compose stages, with the
             validator.
+
+        Raises:
+            ValueError: If query rewriting is enabled and the Gemini API key or
+                ``QUERY_REWRITER_MODEL`` is not set, which the rewriter needs.
         """
         retriever = CandidateRetriever.from_settings(settings)
         evaluator = SongEvaluator.from_settings(settings)
+        rewriter = (
+            LlmQueryRewriter.from_settings(settings)
+            if settings.query_rewriting_enabled
+            else None
+        )
+        planner = PlanningService(
+            RequestGuard(evaluator.decider, load_guardrail_prompt(), settings),
+            rewriter,
+            settings,
+        )
 
         def build_stages(attempt_settings: Settings) -> list[Stage]:
-            """Build the three stages for one attempt, sharing the connections.
+            """Build the four stages for one attempt, sharing the connections.
 
             Args:
                 attempt_settings: The settings of this attempt.
 
             Returns:
-                The retrieve, evaluate and compose stages.
+                The plan, retrieve, evaluate and compose stages.
             """
             attempt_evaluator = SongEvaluator(
                 evaluator.decider, evaluator.questions, attempt_settings
             )
             return [
+                PlanStage(planner),
                 RetrieveStage(retriever),
                 EvaluateStage(attempt_evaluator, attempt_settings),
                 ComposeStage(PlaylistComposer(attempt_settings), attempt_settings),
@@ -217,8 +244,9 @@ class PlaylistWorkflow:
             attempt.
 
         Raises:
-            WorkflowFailed: If the song evaluator could not be used, or the
-                playlist was still not ok after the last attempt.
+            WorkflowFailed: If the request was rejected or could not be checked,
+                no search queries could be made, the song evaluator could not be
+                used, or the playlist was still not ok after the last attempt.
         """
         with tracer.start_as_current_span(
             "workflow", openinference_span_kind="chain"

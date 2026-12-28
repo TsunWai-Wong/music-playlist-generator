@@ -29,6 +29,8 @@ QUERY = "a quiet song about going home"
 QUERY_VECTOR = [0.25, -0.5, 1.0]
 QUERY_VECTOR_LITERAL = "[0.25,-0.5,1.0]"
 NUM_RESULTS = 7
+NO_HUBNESS_PENALTY = 0.0
+HUBNESS_PENALTY = 0.25
 BOOST = 0.05
 PREFERRED = ["Lena Harbor", "Omar Vale"]
 AVOIDED = ["Mira Stone"]
@@ -163,12 +165,13 @@ def make_row(
 
 
 def make_search(
-    rows: list[dict[str, Any]],
+    rows: list[dict[str, Any]], hubness_penalty: float = NO_HUBNESS_PENALTY
 ) -> tuple[VectorSearch, FakeSession, FakeEmbedder]:
     """Build a ``VectorSearch`` that talks to a fake database and embedder.
 
     Args:
         rows: The rows the fake database returns for every statement.
+        hubness_penalty: How hard the search pushes down hub songs.
 
     Returns:
         The search object, the database session and the embedder it uses.
@@ -176,22 +179,25 @@ def make_search(
     session = FakeSession(rows)
     embedder = FakeEmbedder()
     vector_search = VectorSearch(
-        cast(Embedder, embedder), cast(Database, FakeDatabase(session))
+        cast(Embedder, embedder), hubness_penalty, cast(Database, FakeDatabase(session))
     )
     return vector_search, session, embedder
 
 
-def run_search(**artist_options: Any) -> tuple[str, dict[str, Any]]:
+def run_search(
+    hubness_penalty: float = NO_HUBNESS_PENALTY, **artist_options: Any
+) -> tuple[str, dict[str, Any]]:
     """Run ``search`` with the given artist options and return what was sent.
 
     Args:
+        hubness_penalty: How hard the search pushes down hub songs.
         **artist_options: Any of ``preferred_singers``, ``preferred_boost`` and
             ``avoided_singers``.
 
     Returns:
         The statement and the parameters sent to the database.
     """
-    vector_search, session, _ = make_search([])
+    vector_search, session, _ = make_search([], hubness_penalty)
     vector_search.search(QUERY, num_results=NUM_RESULTS, **artist_options)
     [statement] = session.statements
     [params] = session.params
@@ -485,3 +491,89 @@ def test_typed_text_is_a_query_parameter_not_part_of_the_sql() -> None:
     assert hostile not in statement
     assert params["preferred_singers"] == [hostile]
     assert params["avoided_singers"] == [hostile]
+
+
+def test_without_a_hubness_penalty_the_statement_never_mentions_hubness() -> None:
+    statement, params = run_search(NO_HUBNESS_PENALTY)
+
+    assert "hubness" not in statement
+    assert "hubness_penalty" not in params
+
+
+def test_a_hubness_penalty_ranks_by_distance_plus_the_penalty_times_hubness() -> None:
+    statement, params = run_search(HUBNESS_PENALTY)
+
+    order_by = statement[statement.index("ORDER BY") : statement.index("LIMIT")]
+    assert params["hubness_penalty"] == HUBNESS_PENALTY
+    assert order_by.startswith(
+        "ORDER BY (e.embedding <=> %(query_vector)s::vector)"
+        " - (-%(hubness_penalty)s * COALESCE(e.hubness, 0))"
+    )
+    assert "(-%(hubness_penalty)s * COALESCE(e.hubness, 0)) AS boost" in statement
+    assert statement.rstrip().endswith(OUTER_ORDER)
+
+
+def test_a_song_without_stored_hubness_is_not_penalized() -> None:
+    statement, _ = run_search(HUBNESS_PENALTY)
+
+    assert "COALESCE(e.hubness, 0)" in statement
+
+
+def test_a_hubness_penalty_and_preferred_singers_add_up_in_one_boost() -> None:
+    statement, params = run_search(
+        HUBNESS_PENALTY, preferred_singers=PREFERRED, preferred_boost=BOOST
+    )
+
+    assert params["hubness_penalty"] == HUBNESS_PENALTY
+    assert params["preferred_boost"] == BOOST
+    assert set(re.findall(r"%\((\w+)\)s", statement)) == set(params)
+    assert (
+        "ELSE 0 END + (-%(hubness_penalty)s * COALESCE(e.hubness, 0))) AS boost"
+        in statement
+    )
+    assert statement.count("ORDER BY") == 2
+
+
+def test_the_penalty_is_reported_as_a_boost_and_leaves_the_cosine_score_alone() -> None:
+    vector_search, _, _ = make_search(
+        [make_row(score=0.6, boost=-0.05)], HUBNESS_PENALTY
+    )
+
+    [candidate] = vector_search.search(QUERY, num_results=NUM_RESULTS)
+
+    assert candidate.signals.semantic_score == 0.6
+    assert candidate.signals.semantic_boost == -0.05
+
+
+def test_another_table_and_model_are_searched_when_asked_for() -> None:
+    session = FakeSession([])
+    vector_search = VectorSearch(
+        cast(Embedder, FakeEmbedder()),
+        NO_HUBNESS_PENALTY,
+        cast(Database, FakeDatabase(session)),
+        table="curated.song_embeddings_3072",
+        model_name="gemini-test",
+    )
+
+    vector_search.search(QUERY, num_results=NUM_RESULTS)
+
+    [statement] = session.statements
+    [params] = session.params
+    assert "FROM curated.song_embeddings_3072 e" in statement
+    assert not re.search(r"curated\.song_embeddings\b(?!_)", statement)
+    assert params["model_name"] == "gemini-test"
+
+
+def test_the_default_search_is_the_local_models_table() -> None:
+    statement, params = run_search()
+
+    assert "FROM curated.song_embeddings e" in statement
+    assert params["model_name"] == MODEL_NAME
+
+
+@pytest.mark.parametrize("table", ["songs", "curated.songs; DROP TABLE x", "A.b", ""])
+def test_a_table_that_is_not_a_plain_name_is_refused(table: str) -> None:
+    with pytest.raises(ValueError, match="not a plain schema.table name"):
+        VectorSearch(cast(Embedder, FakeEmbedder()), NO_HUBNESS_PENALTY, table=table)
+    with pytest.raises(ValueError, match="not a plain schema.table name"):
+        build_nearest_songs_sql(False, False, table=table)

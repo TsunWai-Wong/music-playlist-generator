@@ -71,6 +71,25 @@ def variability_position(request: PlaylistRequest, settings: Settings) -> float:
     return (request.variability - lowest) / span
 
 
+def interpolated_count(
+    request: PlaylistRequest, settings: Settings, at_min: int, at_max: int
+) -> int:
+    """Give a count in proportion to the request's variability.
+
+    Args:
+        request: The playlist request, validated with ``settings``.
+        settings: Settings that hold the variability range.
+        at_min: The count for the lowest variability a request may have.
+        at_max: The count for the highest variability.
+
+    Returns:
+        The count between ``at_min`` and ``at_max`` that matches where the
+        request's variability lies, rounded half up.
+    """
+    position = variability_position(request, settings)
+    return math.floor(at_min + position * (at_max - at_min) + 0.5)
+
+
 def ranking_weights(
     request: PlaylistRequest, settings: Settings
 ) -> dict[RankingFeature, float]:

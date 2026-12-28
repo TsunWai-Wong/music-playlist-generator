@@ -28,6 +28,8 @@ from pop_can.search.vector_search import VectorSearch, build_nearest_songs_sql
 
 SEED_ID = 117
 NUM_RESULTS = 7
+NO_HUBNESS_PENALTY = 0.0
+HUBNESS_PENALTY = 0.25
 SEED_VECTOR = [0.25, -0.5, 1.0]
 SEED_VECTOR_LITERAL = "[0.25,-0.5,1.0]"
 AVOIDED = ["Mira Stone"]
@@ -174,7 +176,9 @@ def make_search(session: FakeSession) -> VectorSearch:
         The search object.
     """
     return VectorSearch(
-        cast(Embedder, UnusedEmbedder()), cast(Database, FakeDatabase(session))
+        cast(Embedder, UnusedEmbedder()),
+        NO_HUBNESS_PENALTY,
+        cast(Database, FakeDatabase(session)),
     )
 
 
@@ -376,7 +380,9 @@ def test_a_seed_without_an_embedding_gives_a_status_and_runs_no_search() -> None
 def test_search_by_text_does_not_exclude_any_song() -> None:
     session = FakeSession()
     search = VectorSearch(
-        cast(Embedder, FixedEmbedder()), cast(Database, FakeDatabase(session))
+        cast(Embedder, FixedEmbedder()),
+        NO_HUBNESS_PENALTY,
+        cast(Database, FakeDatabase(session)),
     )
 
     search.search("a quiet song about going home", num_results=NUM_RESULTS)
@@ -386,6 +392,20 @@ def test_search_by_text_does_not_exclude_any_song() -> None:
     assert statement == build_nearest_songs_sql(boosted=False, avoids=False)
     assert "excluded_song_id" not in statement
     assert "excluded_song_id" not in params
+
+
+def test_similar_songs_are_not_penalized_for_hubness_even_when_search_is() -> None:
+    session = FakeSession()
+    search = VectorSearch(
+        cast(Embedder, UnusedEmbedder()),
+        HUBNESS_PENALTY,
+        cast(Database, FakeDatabase(session)),
+    )
+
+    search.get_similar_songs(SEED_ID, num_results=NUM_RESULTS)
+
+    [_, statement] = session.statements
+    assert "hubness" not in statement
 
 
 def test_get_embedding_returns_the_stored_vector() -> None:

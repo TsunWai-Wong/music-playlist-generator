@@ -19,10 +19,12 @@ from pop_can.playlist.models import (
     IssueCode,
     LyricPassage,
     PassageSource,
+    PlanningAction,
+    PlanningResult,
     PlaylistDraft,
     PlaylistTrack,
     QueryHit,
-    QueryKind,
+    QueryPlan,
     RetrievalSignals,
     SongCandidate,
     SongSummary,
@@ -260,11 +262,11 @@ def make_pooled_candidate() -> SongCandidate:
     candidate = make_candidate()
     candidate.hits = [
         QueryHit(
-            kind=QueryKind.THEME,
+            query_id="q1",
             signals=RetrievalSignals(text_score=7.25, text_rank=2, fused_score=0.0161),
         ),
         QueryHit(
-            kind=QueryKind.THEME_MOOD,
+            query_id="q2",
             signals=RetrievalSignals(
                 semantic_score=0.82, semantic_rank=1, fused_score=0.0164
             ),
@@ -283,25 +285,22 @@ def test_a_candidate_from_a_search_has_no_hits_or_pool_score() -> None:
 
 
 def test_pooled_candidate_round_trips_with_each_querys_signals() -> None:
-    """Both hits, their kinds and the pool score survive JSON."""
+    """Both hits, their query ids and the pool score survive JSON."""
     candidate = make_pooled_candidate()
 
     restored = SongCandidate.model_validate_json(candidate.model_dump_json())
 
     assert restored == candidate
-    assert [hit.kind for hit in restored.hits] == [
-        QueryKind.THEME,
-        QueryKind.THEME_MOOD,
-    ]
+    assert [hit.query_id for hit in restored.hits] == ["q1", "q2"]
     assert restored.hits[1].signals.semantic_rank == 1
     assert restored.pool_score == 0.0325
 
 
-def test_hit_kinds_must_be_unique_within_a_candidate() -> None:
-    """Two hits from the same kind of query are rejected, naming the kind."""
-    hit = QueryHit(kind=QueryKind.THEME, signals=RetrievalSignals(text_rank=1))
+def test_hit_query_ids_must_be_unique_within_a_candidate() -> None:
+    """Two hits from the same query are rejected, naming the query."""
+    hit = QueryHit(query_id="q1", signals=RetrievalSignals(text_rank=1))
 
-    with pytest.raises(ValidationError, match=r"repeated: \['theme'\]"):
+    with pytest.raises(ValidationError, match=r"repeated: \['q1'\]"):
         SongCandidate(song=make_candidate().song, hits=[hit, hit])
 
 
@@ -510,3 +509,78 @@ def test_unknown_passage_source_and_issue_code_are_rejected() -> None:
         )
     with pytest.raises(ValidationError):
         ValidationIssue.model_validate({"code": "bogus", "message": "x"})
+
+
+def test_planning_action_is_only_allow_or_reject() -> None:
+    """A third action would need a decision about what the workflow does."""
+    assert {action.value for action in PlanningAction} == {"allow", "reject"}
+
+
+def test_query_plan_identifies_queries_by_position() -> None:
+    """Ids come from the list order, so a model never has to write them."""
+    plan = QueryPlan(queries=["starting over", "a new beginning", "sunrise"])
+
+    assert plan.query_ids == ["q1", "q2", "q3"]
+
+
+def test_query_plan_strips_whitespace_around_queries() -> None:
+    """Queries are kept as text with no padding."""
+    plan = QueryPlan(queries=["  starting over\n"])
+
+    assert plan.queries == ["starting over"]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"queries": []},
+        {"queries": ["starting over", "   "]},
+        {"queries": ["starting over"], "category": "theme"},
+    ],
+    ids=["no-queries", "blank-query", "extra-field"],
+)
+def test_invalid_query_plans_are_rejected(data: dict[str, object]) -> None:
+    """An empty plan, a blank query and an unknown field are all errors."""
+    with pytest.raises(ValidationError):
+        QueryPlan.model_validate(data)
+
+
+def test_allowed_result_carries_its_query_plan() -> None:
+    """An allowed request proceeds with a plan, which survives a JSON round trip."""
+    plan = QueryPlan(queries=["starting over", "a new beginning"])
+    result = PlanningResult(action=PlanningAction.ALLOW, query_plan=plan)
+
+    assert PlanningResult.model_validate_json(result.model_dump_json()) == result
+    assert result.query_plan == plan
+
+
+def test_allowed_result_without_a_plan_is_rejected() -> None:
+    """Allowing a request but giving retrieval nothing to search is an error."""
+    with pytest.raises(ValidationError, match="needs a query plan"):
+        PlanningResult(action=PlanningAction.ALLOW)
+
+
+def test_rejected_result_with_a_plan_is_rejected() -> None:
+    """A rejected request must never reach retrieval, so it carries no plan."""
+    with pytest.raises(ValidationError, match="has no query plan"):
+        PlanningResult(
+            action=PlanningAction.REJECT,
+            query_plan=QueryPlan(queries=["starting over"]),
+        )
+
+
+def test_rejected_result_has_no_plan() -> None:
+    """A rejection is just the action."""
+    result = PlanningResult(action=PlanningAction.REJECT)
+
+    assert result.query_plan is None
+
+
+def test_planning_result_rejects_unknown_fields_and_actions() -> None:
+    """Only allow and reject exist, and the result has only its own fields."""
+    with pytest.raises(ValidationError):
+        PlanningResult.model_validate({"action": "clarify"})
+    with pytest.raises(ValidationError) as excinfo:
+        PlanningResult.model_validate({"action": "reject", "reason": "policy"})
+
+    assert excinfo.value.errors()[0]["type"] == "extra_forbidden"

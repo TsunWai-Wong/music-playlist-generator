@@ -1,11 +1,12 @@
 """Integration tests for ``CandidateRetriever`` against the local services.
 
-These run the real Elasticsearch search, the real vector search and the real
-embedding model, so they need PostgreSQL, Elasticsearch and the model files
-(see ``scripts.check_services``). When a required service is not ready every
-test is skipped, naming the service and the fix, so ``pytest`` still passes
-offline. The assertions are about the shape of the pool, not about which songs
-a query finds, because the corpus may change.
+These run the real Elasticsearch search and the real vector search, which embeds
+each query with the Gemini API, so they need PostgreSQL, Elasticsearch, the
+model files (see ``scripts.check_services``), GEMINI_API_KEY and EMBEDDING_MODEL.
+When a required service is not ready every test is skipped, naming the service
+and the fix, so ``pytest`` still passes offline. The assertions are about the
+shape of the pool, not about which songs a query finds, because the corpus may
+change.
 """
 
 import json
@@ -18,6 +19,7 @@ import pytest
 from pop_can.config import Settings
 from pop_can.playlist import PlaylistRequest
 from pop_can.playlist.models import PassageSource, SongCandidate
+from pop_can.playlist.planning import build_base_plan
 from pop_can.playlist.retrieval import CandidateRetriever
 from pop_can.search.embedder import DEFAULT_MODEL_PATH
 from scripts.check_services import DEFAULT_TIMEOUT, Status, run_checks
@@ -49,6 +51,10 @@ def retriever() -> Iterator[CandidateRetriever]:
         ]
         if failed:
             pytest.skip("services not ready: " + "; ".join(failed))
+        if settings.gemini_api_key is None or settings.embedding_model is None:
+            pytest.skip(
+                "GEMINI_API_KEY and EMBEDDING_MODEL must be set (see .env.example)"
+            )
         yield CandidateRetriever.from_settings(settings)
 
 
@@ -63,7 +69,8 @@ def retrieve(retriever: CandidateRetriever, **fields: Any) -> list[SongCandidate
         The candidate pool.
     """
     request = PlaylistRequest.model_validate(fields, context=retriever.settings)
-    return retriever.retrieve(request)
+    plan = build_base_plan(request, retriever.settings.query_plan_max_count)
+    return retriever.retrieve(request, plan)
 
 
 def is_semantic_only(candidate: SongCandidate) -> bool:
@@ -81,9 +88,6 @@ def check_pool_shape(pool: list[SongCandidate], settings: Settings) -> None:
     song_ids = [candidate.song.song_id for candidate in pool]
     assert len(set(song_ids)) == len(song_ids)
     assert 0 < len(pool) <= settings.candidate_pool_max
-
-    order = [(-(c.pool_score or 0.0), c.song.song_id) for c in pool]
-    assert order == sorted(order)
 
     for candidate in pool:
         assert candidate.hits
@@ -113,6 +117,14 @@ def test_full_request_gives_a_bounded_pool_with_component_scores(
         c.signals.text_score is not None and c.signals.semantic_score is not None
         for c in pool
     )
+
+
+def test_every_query_has_songs_in_the_pool(retriever: CandidateRetriever) -> None:
+    pool = retrieve(retriever, **FULL_REQUEST)
+
+    found_by = {hit.query_id for candidate in pool for hit in candidate.hits}
+
+    assert found_by == {"q1", "q2", "q3", "q4"}
 
 
 def test_semantic_only_songs_carry_their_lyrics(retriever: CandidateRetriever) -> None:

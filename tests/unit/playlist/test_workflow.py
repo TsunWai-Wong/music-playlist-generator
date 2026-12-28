@@ -30,15 +30,26 @@ from pop_can.playlist.models import (
     IssueCode,
     PlaylistDraft,
     PlaylistRequest,
+    QueryPlan,
     SongCandidate,
     SongSummary,
     ValidationIssue,
     ValidationResult,
 )
+from pop_can.playlist.planning import (
+    GuardrailError,
+    GuardrailFailure,
+    LlmQueryRewriter,
+    PlanningService,
+    RequestGuard,
+)
 from pop_can.playlist.ranking import RankedCandidate
+from pop_can.playlist.retrieval import CandidateRetriever
 from pop_can.playlist.stages import (
     ComposeStage,
     EvaluateStage,
+    Planner,
+    PlanStage,
     RetrieveStage,
     Stage,
     WorkflowFailed,
@@ -52,6 +63,10 @@ from pop_can.playlist.workflow import (
     check_assembly,
     lowered_standards,
 )
+from tests.unit.playlist.test_planning import ALLOW as GUARD_ALLOWS
+from tests.unit.playlist.test_planning import REJECT as GUARD_REJECTS
+from tests.unit.playlist.test_planning import FakeGuard, FakeRewriter
+from tests.unit.playlist.test_stages import ALLOWED, PLAN, FakePlanner
 
 PINNED_SETTINGS = {
     "match_min_qualification": 0.5,
@@ -59,8 +74,10 @@ PINNED_SETTINGS = {
     "revision_limit": 1,
     "revision_match_min_dimension": 0.3,
     "evaluator_candidates_per_song": 1.5,
+    "evaluator_candidates_min": 1,
     "revision_candidates_per_song": 3.0,
     "evaluator_max_consecutive_failures": 3,
+    "evaluator_max_workers": 1,
     "ranking_weight_theme_at_min_variability": 0.4,
     "ranking_weight_mood_at_min_variability": 0.4,
     "ranking_weight_scenario_at_min_variability": 0.2,
@@ -113,11 +130,15 @@ def make_settings(**overrides: object) -> Settings:
     return Settings(_env_file=None, **(PINNED_SETTINGS | overrides))  # type: ignore[arg-type]
 
 
-def make_request(song_count: int) -> PlaylistRequest:
+def make_request(song_count: int, variability: float = 0.0) -> PlaylistRequest:
     """Build a request that asks about the theme, mood and scenario.
+
+    By default its variability is the lowest, where the theme limit is the usual
+    one and no associative queries are asked for.
 
     Args:
         song_count: How many songs to ask for.
+        variability: How far the request strays from familiar picks.
 
     Returns:
         The validated request.
@@ -128,6 +149,7 @@ def make_request(song_count: int) -> PlaylistRequest:
             "song_count": song_count,
             "mood": ["calm"],
             "scenario": "late-night driving",
+            "variability": variability,
         },
         context=make_settings(),
     )
@@ -155,17 +177,22 @@ class FakeRetriever:
     def __init__(self) -> None:
         """Start with no requests recorded."""
         self.requests: list[PlaylistRequest] = []
+        self.plans: list[QueryPlan] = []
 
-    def retrieve(self, request: PlaylistRequest) -> list[SongCandidate]:
-        """Record the request and return the pool.
+    def retrieve(
+        self, request: PlaylistRequest, plan: QueryPlan
+    ) -> list[SongCandidate]:
+        """Record the request and the plan, and return the pool.
 
         Args:
             request: The playlist request.
+            plan: The search texts to run.
 
         Returns:
             The fictional pool.
         """
         self.requests.append(request)
+        self.plans.append(plan)
         return make_pool()
 
 
@@ -347,12 +374,13 @@ class World:
         self.settings = make_settings(**settings)
         self.decider = FakeDecider(down=down)
         self.retriever = FakeRetriever()
+        self.planner: Planner = FakePlanner(ALLOWED)
         self.composer_calls = 0
 
     def build_stages(
         self, settings: Settings, extra: Sequence[Stage] = ()
     ) -> list[Stage]:
-        """Build retrieve, evaluate, any extra stages, and compose.
+        """Build plan, retrieve, evaluate, any extra stages, and compose.
 
         Args:
             settings: The settings of one attempt.
@@ -364,6 +392,7 @@ class World:
         evaluator = SongEvaluator(self.decider, load_questions(), settings)
         composer = CountingComposer(PlaylistComposer(settings), self)
         return [
+            PlanStage(self.planner),
             RetrieveStage(self.retriever),
             EvaluateStage(evaluator, settings),
             *extra,
@@ -594,7 +623,7 @@ def test_lowered_standards_changes_only_the_match_limit_and_the_evaluation_width
 
 
 def test_a_stage_list_in_the_right_order_passes_the_assembly_check() -> None:
-    """Retrieve, evaluate and compose run from a bare request to a draft."""
+    """Plan, retrieve, evaluate and compose run from a bare request to a draft."""
     world = World()
 
     check_assembly(world.build_stages(world.settings))
@@ -603,9 +632,10 @@ def test_a_stage_list_in_the_right_order_passes_the_assembly_check() -> None:
 @pytest.mark.parametrize(
     ("drop", "message"),
     [
-        (0, r"Stage 'evaluate' needs \['pool'\], which no earlier stage provides"),
-        (1, r"Stage 'compose' needs \['evaluated'\], which no earlier stage provides"),
-        (2, "No stage provides 'draft'"),
+        (0, r"Stage 'retrieve' needs \['planning'\], which no earlier stage provides"),
+        (1, r"Stage 'evaluate' needs \['pool'\], which no earlier stage provides"),
+        (2, r"Stage 'compose' needs \['evaluated'\], which no earlier stage provides"),
+        (3, "No stage provides 'draft'"),
     ],
 )
 def test_removing_a_stage_that_a_later_one_needs_is_reported(
@@ -623,10 +653,19 @@ def test_removing_a_stage_that_a_later_one_needs_is_reported(
 def test_stages_in_the_wrong_order_are_reported() -> None:
     """Compose before evaluate has nothing to compose from."""
     world = World()
-    retrieve, evaluate, compose = world.build_stages(world.settings)
+    plan, retrieve, evaluate, compose = world.build_stages(world.settings)
 
     with pytest.raises(ValueError, match="Stage 'compose' needs"):
-        check_assembly([retrieve, compose, evaluate])
+        check_assembly([plan, retrieve, compose, evaluate])
+
+
+def test_searching_before_planning_is_reported() -> None:
+    """Retrieve needs the plan, so the plan stage must come first."""
+    world = World()
+    plan, retrieve, evaluate, compose = world.build_stages(world.settings)
+
+    with pytest.raises(ValueError, match=r"Stage 'retrieve' needs \['planning'\]"):
+        check_assembly([retrieve, plan, evaluate, compose])
 
 
 def test_two_stages_with_one_name_are_reported() -> None:
@@ -654,7 +693,147 @@ def test_building_a_workflow_from_a_bad_stage_list_fails_at_once() -> None:
 
     with pytest.raises(ValueError, match="No stage provides 'draft'"):
         PlaylistWorkflow(
-            lambda settings: world.build_stages(settings)[:2],
+            lambda settings: world.build_stages(settings)[:3],
             PlaylistValidator(),
             world.settings,
         )
+
+
+def test_the_plan_reaches_the_retriever_on_every_attempt() -> None:
+    """The plan is made once and searched again when the standard is lowered."""
+    world = World()
+
+    world.workflow().run(make_request(6))
+
+    assert world.composer_calls == 2
+    assert world.retriever.plans == [PLAN, PLAN]
+    assert isinstance(world.planner, FakePlanner)
+    assert len(world.planner.requests) == 1
+
+
+def test_a_revision_attempt_asks_neither_the_guardrail_nor_the_rewriter_again() -> None:
+    """Both models run once per request, however many attempts it takes."""
+    world = World()
+    guard = FakeGuard(GUARD_ALLOWS)
+    rewriter = FakeRewriter(["one", "two"])
+    world.planner = PlanningService(guard, rewriter, world.settings)
+
+    playlist = world.workflow().run(make_request(6, variability=0.5))
+
+    assert playlist.standards_lowered is True
+    assert world.composer_calls == 2
+    assert len(guard.requests) == 1
+    assert len(rewriter.calls) == 1
+    plans = world.retriever.plans
+    assert len(plans) == 2 and plans[0] is plans[1]
+    assert plans[0].queries[-2:] == ["one calm", "two calm"]
+
+
+def test_a_rejected_request_stops_before_every_other_stage() -> None:
+    """A rejection makes no model call and no search, and is not retryable."""
+    world = World()
+    guard = FakeGuard(GUARD_REJECTS)
+    rewriter = FakeRewriter(["one", "two", "three", "four"])
+    world.planner = PlanningService(guard, rewriter, world.settings)
+
+    with pytest.raises(WorkflowFailed) as caught:
+        world.workflow().run(make_request(3))
+
+    assert caught.value.code is WorkflowFailureCode.REQUEST_REJECTED
+    assert caught.value.retryable is False
+    assert len(guard.requests) == 1
+    assert rewriter.calls == []
+    assert world.retriever.requests == []
+    assert world.decider.asked == []
+    assert world.composer_calls == 0
+
+
+def test_a_guardrail_outage_is_a_failure_and_never_a_rejection_or_an_allow() -> None:
+    """The request is neither refused nor searched, and the failure can be retried."""
+    world = World()
+    error = GuardrailError(GuardrailFailure.UNAVAILABLE, retryable=True)
+    rewriter = FakeRewriter(["one", "two", "three", "four"])
+    world.planner = PlanningService(FakeGuard(error), rewriter, world.settings)
+
+    with pytest.raises(WorkflowFailed) as caught:
+        world.workflow().run(make_request(3))
+
+    assert caught.value.code is WorkflowFailureCode.GUARDRAIL_UNAVAILABLE
+    assert caught.value.retryable is True
+    assert rewriter.calls == []
+    assert world.retriever.requests == []
+    assert world.composer_calls == 0
+
+
+def test_a_failed_rewriter_still_gives_a_playlist_from_the_base_queries() -> None:
+    """The request was allowed, so the base queries are searched."""
+    world = World()
+    rewriter = FakeRewriter(RuntimeError("down"))
+    world.planner = PlanningService(FakeGuard(GUARD_ALLOWS), rewriter, world.settings)
+
+    playlist = world.workflow().run(make_request(3, variability=0.5))
+
+    assert song_ids(playlist.tracks) == [1, 2, 3]
+    assert len(rewriter.calls) == 1
+    [plan] = world.retriever.plans
+    assert plan.queries[0] == "starting over"
+    assert len(plan.queries) == 4
+
+
+def test_the_standard_workflow_plans_first_and_shares_one_planner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The guardrail uses the evaluator's decider; every attempt shares the planner."""
+    world = World(query_rewriting_enabled=True)
+    evaluator = SongEvaluator(world.decider, load_questions(), world.settings)
+    rewriter = FakeRewriter(["one", "two", "three", "four"])
+    monkeypatch.setattr(
+        CandidateRetriever, "from_settings", classmethod(lambda cls, s: world.retriever)
+    )
+    monkeypatch.setattr(
+        SongEvaluator, "from_settings", classmethod(lambda cls, s: evaluator)
+    )
+    monkeypatch.setattr(
+        LlmQueryRewriter, "from_settings", classmethod(lambda cls, s: rewriter)
+    )
+
+    workflow = PlaylistWorkflow.from_settings(world.settings)
+
+    names = [[stage.name for stage in stages] for stages in workflow.attempts]
+    assert names == [["plan", "retrieve", "evaluate", "compose"]] * 2
+    first, second = (stages[0] for stages in workflow.attempts)
+    assert isinstance(first, PlanStage) and isinstance(second, PlanStage)
+    assert first.planner is second.planner
+    planner = first.planner
+    assert isinstance(planner, PlanningService)
+    assert planner.rewriter is rewriter
+    assert isinstance(planner.guard, RequestGuard)
+    assert planner.guard.decider is evaluator.decider
+    assert planner.settings is world.settings
+
+
+def test_the_standard_workflow_has_no_rewriter_while_rewriting_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Off by default: the rewriter is never built, so no model is needed."""
+    world = World()
+    evaluator = SongEvaluator(world.decider, load_questions(), world.settings)
+    monkeypatch.setattr(
+        CandidateRetriever, "from_settings", classmethod(lambda cls, s: world.retriever)
+    )
+    monkeypatch.setattr(
+        SongEvaluator, "from_settings", classmethod(lambda cls, s: evaluator)
+    )
+
+    def fail(cls: type[LlmQueryRewriter], settings: Settings) -> LlmQueryRewriter:
+        raise AssertionError("the rewriter must not be built while rewriting is off")
+
+    monkeypatch.setattr(LlmQueryRewriter, "from_settings", classmethod(fail))
+
+    workflow = PlaylistWorkflow.from_settings(world.settings)
+
+    planner = workflow.attempts[0][0]
+    assert isinstance(planner, PlanStage)
+    assert isinstance(planner.planner, PlanningService)
+    assert planner.planner.rewriter is None
+    assert world.settings.query_rewriting_enabled is False

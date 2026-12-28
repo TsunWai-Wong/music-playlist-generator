@@ -6,10 +6,11 @@ and which it fills in (``provides``), and ``run`` returns a new state with its
 slots filled. A stage never edits the state it is given, so a test can compare
 the state before and after.
 
-The three stations are ``RetrieveStage`` (find the candidate songs),
-``EvaluateStage`` (score them) and ``ComposeStage`` (rank the matches and build
-the playlist). What each one needs from the outside world is a small protocol
-(``Retriever``, ``Evaluator``, ``Composer``), so tests plug in fakes.
+The four stations are ``PlanStage`` (check the request and plan its searches),
+``RetrieveStage`` (find the candidate songs), ``EvaluateStage`` (score them) and
+``ComposeStage`` (rank the matches and build the playlist). What each one needs
+from the outside world is a small protocol (``Planner``, ``Retriever``,
+``Evaluator``, ``Composer``), so tests plug in fakes.
 ``pop_can.playlist.workflow`` puts stations in order and runs them.
 """
 
@@ -26,12 +27,24 @@ from pop_can.playlist.composer import NotEnoughCandidatesError
 from pop_can.playlist.evaluator import BatchEvaluation
 from pop_can.playlist.models import (
     EvaluatedCandidate,
+    PlanningAction,
+    PlanningResult,
     PlaylistDraft,
     PlaylistRequest,
+    QueryPlan,
     SongCandidate,
     StrictModel,
 )
-from pop_can.playlist.ranking import RankedCandidate, rank_candidates
+from pop_can.playlist.planning import (
+    GuardrailError,
+    GuardrailFailure,
+    QueryPlanUnavailable,
+)
+from pop_can.playlist.ranking import (
+    RankedCandidate,
+    rank_candidates,
+    variability_position,
+)
 
 
 class WorkflowFailureCode(StrEnum):
@@ -39,6 +52,10 @@ class WorkflowFailureCode(StrEnum):
 
     EVALUATOR_UNAVAILABLE = "evaluator_unavailable"
     NOT_ENOUGH_SONGS = "not_enough_songs"
+    GUARDRAIL_UNAVAILABLE = "guardrail_unavailable"
+    GUARDRAIL_INVALID_RESPONSE = "guardrail_invalid_response"
+    REQUEST_REJECTED = "request_rejected"
+    QUERY_REWRITER_UNAVAILABLE = "query_rewriter_unavailable"
 
 
 class WorkflowFailed(Exception):
@@ -73,6 +90,9 @@ class WorkflowState(StrictModel):
 
     Attributes:
         request: The playlist request. It never changes during a run.
+        planning: The guardrail's decision and the search plan. It is made once
+            per run and kept from one attempt to the next, so neither model is
+            asked again. Filled by ``PlanStage``.
         pool: The candidate songs, best first. Filled by ``RetrieveStage``.
         evaluated: The evaluated songs by song id. It is kept from one attempt
             to the next, so a song is sent to the decider once. Filled by
@@ -86,6 +106,7 @@ class WorkflowState(StrictModel):
     model_config = ConfigDict(frozen=True)
 
     request: PlaylistRequest
+    planning: PlanningResult | None = None
     pool: list[SongCandidate] = Field(default_factory=list)
     evaluated: dict[int, EvaluatedCandidate] = Field(default_factory=dict)
     draft: PlaylistDraft | None = None
@@ -95,22 +116,44 @@ class WorkflowState(StrictModel):
         """Prepare the state for another attempt.
 
         Returns:
-            A copy that keeps the request and the evaluated songs and forgets
-            the pool, the draft and the composer's error.
+            A copy that keeps the request, the planning result and the evaluated
+            songs and forgets the pool, the draft and the composer's error.
         """
         return self.model_copy(
             update={"pool": [], "draft": None, "compose_error": None}
         )
 
 
+class Planner(Protocol):
+    """What ``PlanStage`` needs: a decision and a search plan for a request."""
+
+    def plan(self, request: PlaylistRequest) -> PlanningResult:
+        """Decide whether a request may proceed and plan its searches.
+
+        Args:
+            request: The playlist request.
+
+        Returns:
+            A rejection, or an allowed result with its query plan.
+
+        Raises:
+            GuardrailError: If the request could not be checked.
+            QueryPlanUnavailable: If no search queries could be made.
+        """
+        ...
+
+
 class Retriever(Protocol):
     """What ``RetrieveStage`` needs: the candidate pool for a request."""
 
-    def retrieve(self, request: PlaylistRequest) -> list[SongCandidate]:
+    def retrieve(
+        self, request: PlaylistRequest, plan: QueryPlan
+    ) -> list[SongCandidate]:
         """Retrieve the candidate pool for a request.
 
         Args:
             request: The playlist request.
+            plan: The search texts to run.
 
         Returns:
             The candidates, best first.
@@ -135,7 +178,7 @@ class Evaluator(Protocol):
     def evaluate_many(
         self, request: PlaylistRequest, candidates: Sequence[SongCandidate]
     ) -> BatchEvaluation:
-        """Evaluate candidates one after another.
+        """Evaluate candidates, several at a time.
 
         Args:
             request: The playlist request.
@@ -196,11 +239,71 @@ class Stage(ABC):
         """
 
 
+class PlanStage(Stage):
+    """Check the request once and plan the searches for it.
+
+    A rejected request, or one that could not be checked, ends the run before
+    any search. A request that was planned in an earlier attempt keeps its plan:
+    the guardrail and the rewriter are not asked again.
+    """
+
+    name = "plan"
+    requires = frozenset({"request"})
+    provides = frozenset({"planning"})
+
+    def __init__(self, planner: Planner) -> None:
+        """Keep the planner.
+
+        Args:
+            planner: Checks a request and plans its searches.
+        """
+        self.planner = planner
+
+    def run(self, state: WorkflowState) -> WorkflowState:
+        """Plan the request, unless an earlier attempt already did.
+
+        Args:
+            state: The state holding the request.
+
+        Returns:
+            The state with the planning result filled in, or unchanged if it
+            already held one.
+
+        Raises:
+            WorkflowFailed: If the request was rejected, the guardrail could not
+                decide, or no search queries could be made. The messages are
+                fixed text that never holds the request.
+        """
+        if state.planning is not None:
+            return state
+        try:
+            planning = self.planner.plan(state.request)
+        except GuardrailError as error:
+            if error.failure is GuardrailFailure.UNAVAILABLE:
+                code = WorkflowFailureCode.GUARDRAIL_UNAVAILABLE
+            else:
+                code = WorkflowFailureCode.GUARDRAIL_INVALID_RESPONSE
+            raise WorkflowFailed(code, str(error), retryable=error.retryable) from error
+        except QueryPlanUnavailable as error:
+            raise WorkflowFailed(
+                WorkflowFailureCode.QUERY_REWRITER_UNAVAILABLE,
+                str(error),
+                retryable=False,
+            ) from error
+        if planning.action is PlanningAction.REJECT:
+            raise WorkflowFailed(
+                WorkflowFailureCode.REQUEST_REJECTED,
+                "This request cannot be used to make a playlist.",
+                retryable=False,
+            )
+        return state.model_copy(update={"planning": planning})
+
+
 class RetrieveStage(Stage):
-    """Find the candidate songs for the request."""
+    """Find the candidate songs for the request, searching the planned queries."""
 
     name = "retrieve"
-    requires = frozenset({"request"})
+    requires = frozenset({"request", "planning"})
     provides = frozenset({"pool"})
 
     def __init__(self, retriever: Retriever) -> None:
@@ -215,12 +318,19 @@ class RetrieveStage(Stage):
         """Retrieve the pool.
 
         Args:
-            state: The state holding the request.
+            state: The state holding the request and the planning result.
 
         Returns:
             The state with the pool filled in.
+
+        Raises:
+            ValueError: If the state holds no plan, which a workflow that passed
+                ``check_assembly`` never gives this stage.
         """
-        pool = self.retriever.retrieve(state.request)
+        planning = state.planning
+        if planning is None or planning.query_plan is None:
+            raise ValueError("Retrieval needs an allowed planning result.")
+        pool = self.retriever.retrieve(state.request, planning.query_plan)
         trace.get_current_span().set_attribute("retrieve.pool_size", len(pool))
         return state.model_copy(update={"pool": pool})
 
@@ -290,9 +400,10 @@ class EvaluateStage(Stage):
                 retryable=any(failure.retryable for failure in batch.failures),
             )
 
+        position = variability_position(state.request, self.settings)
         judged = {
             song_id: item.model_copy(
-                update={"match": item.scores.is_match(self.settings)}
+                update={"match": item.scores.is_match(self.settings, position)}
             )
             for song_id, item in scored.items()
         }

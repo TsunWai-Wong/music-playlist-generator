@@ -35,6 +35,7 @@ from pop_can.playlist.models import (
     LyricPassage,
     PassageSource,
     PlaylistRequest,
+    QueryPlan,
     SongCandidate,
 )
 from pop_can.playlist.stages import WorkflowFailed
@@ -117,16 +118,19 @@ class RateLimitedOnceDecider(MeteredDecider):
 class LyricRetriever(FakeRetriever):
     """A retriever whose candidates each carry a passage holding a sentinel."""
 
-    def retrieve(self, request: PlaylistRequest) -> list[SongCandidate]:
+    def retrieve(
+        self, request: PlaylistRequest, plan: QueryPlan
+    ) -> list[SongCandidate]:
         """Return the pool with a passage on every candidate.
 
         Args:
             request: The playlist request.
+            plan: The search texts to run.
 
         Returns:
             The candidates, each with one lyric passage.
         """
-        pool = super().retrieve(request)
+        pool = super().retrieve(request, plan)
         passage = LyricPassage(
             passage_id="p1", source=PassageSource.LYRIC, text=LYRIC_SENTINEL
         )
@@ -217,6 +221,7 @@ def test_a_run_is_one_workflow_span_with_a_span_for_each_stage(
     assert sorted(span.name for span in stages) == [
         "compose",
         "evaluate",
+        "plan",
         "retrieve",
         "validate",
     ]
@@ -276,6 +281,23 @@ def test_every_decider_call_is_a_span_under_the_evaluate_stage(
     assert answers["qualification"] == {"type": "noul", "noul": 0.9}
 
 
+def test_calls_made_in_parallel_are_still_spans_under_the_evaluate_stage(
+    exporter: InMemorySpanExporter,
+) -> None:
+    """Worker threads do not start traces of their own."""
+    world = World(evaluator_max_workers=3)
+    world.decider = MeteredDecider()
+
+    world.workflow().run(make_request(3))
+
+    spans = exporter.get_finished_spans()
+    [evaluate] = named(spans, "evaluate")
+    calls = named(spans, "decider_call")
+    song_ids = [attributes(call)["decider.song_id"] for call in calls]
+    assert sorted(song_ids) == [1, 2, 3, 4, 5]
+    assert all(parent_id(call) == evaluate.context.span_id for call in calls)
+
+
 def test_the_request_id_is_recorded_when_one_is_bound(
     exporter: InMemorySpanExporter,
 ) -> None:
@@ -301,7 +323,7 @@ def test_a_second_attempt_has_its_own_spans_and_reuses_the_scored_songs(
     spans = exporter.get_finished_spans()
     [root] = named(spans, "workflow")
     assert attributes(root)["workflow.standards_lowered"] is True
-    for name in ("retrieve", "evaluate", "compose", "validate"):
+    for name in ("plan", "retrieve", "evaluate", "compose", "validate"):
         attempts = [attributes(span)["workflow.attempt"] for span in named(spans, name)]
         assert attempts == [1, 2]
     first, second = named(spans, "evaluate")

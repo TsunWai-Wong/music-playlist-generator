@@ -1,10 +1,12 @@
+from pathlib import Path
+
 import numpy as np
 import onnxruntime as ort
 from openinference.semconv.trace import EmbeddingAttributes, SpanAttributes
 from tokenizers import Tokenizer
-from pathlib import Path
 
 from pop_can.monitoring import get_tracer
+from pop_can.search.prompts import DOCUMENT_PROMPT, QUERY_PROMPT
 
 MODEL_NAME = "embeddinggemma-300m"
 DEFAULT_MODEL_PATH = (
@@ -14,13 +16,6 @@ DEFAULT_MODEL_PATH = (
     / "embeddinggemma-300m-ONNX"
 )
 MAX_TOKENS = 2048
-
-# EmbeddingGemma picks its retrieval behaviour from a text prefix rather than a
-# task id, so the two sides of retrieval must not share one. Formats are from
-# the published model card; the source repo is gated, so they could not be
-# checked against its sentence-transformers config.
-QUERY_PROMPT = "task: search result | query: {}"
-DOCUMENT_PROMPT = "title: none | text: {}"
 
 
 tracer = get_tracer(__name__)
